@@ -1,0 +1,173 @@
+//! Keyboard and text service profiles. An app's own V/E switch remains its notification icon.
+use crate::util::{hwnd, reg_text, text};
+use windows::core::{factory, Interface, Result, GUID};
+use windows::Win32::Globalization::*;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+use windows::Win32::System::WinRT::IInputPaneInterop;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+use windows::Win32::UI::TextServices::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::ViewManagement::InputPane;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    handle: isize,
+    language: u16,
+    class: GUID,
+    id: GUID,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub profile: Profile,
+    pub code: String,
+    pub region: String,
+    pub language: String,
+    pub name: String,
+}
+
+fn locale(language: u16, field: u32) -> String {
+    let mut buf = [0; 128];
+    unsafe { GetLocaleInfoW(language as u32, field, Some(&mut buf)) };
+    text(&buf)
+}
+
+fn describe(profile: Profile, name: String) -> Layout {
+    let lang = profile.language;
+    let code = locale(lang, LOCALE_SISO639LANGNAME2).to_uppercase();
+    let region = locale(lang, LOCALE_SISO3166CTRYNAME);
+    let language = locale(lang, LOCALE_SLOCALIZEDDISPLAYNAME);
+    let code = if code.is_empty() { format!("{lang:04X}") } else { code };
+    Layout { profile, code, region, language, name }
+}
+
+/// The input language belongs to the thread with keyboard focus, which may be a child window.
+fn thread(window: isize) -> u32 {
+    unsafe {
+        let tid = GetWindowThreadProcessId(hwnd(window), None);
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if tid != 0 && GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() {
+            return GetWindowThreadProcessId(info.hwndFocus, None);
+        }
+        tid
+    }
+}
+
+pub fn current(window: isize) -> isize {
+    unsafe { GetKeyboardLayout(thread(window)).0 as isize }
+}
+
+fn manager() -> Result<ITfInputProcessorProfileMgr> {
+    unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) }
+}
+
+fn layout(handle: isize) -> Layout {
+    let language = handle as u16;
+    let device = (handle as u32 >> 16) as u16;
+    let key = format!(r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\{device:08X}");
+    let name = reg_text(HKEY_LOCAL_MACHINE, &key, "Layout Text").unwrap_or_else(|| format!("{device:04X}"));
+    let mut item = describe(Profile { handle, language, ..Default::default() }, name);
+    // English (United Kingdom) can use a US keyboard. The second line identifies the keyboard.
+    if device != language && device != 0 && device < 0xe000 {
+        let country = locale(device, LOCALE_SISO3166CTRYNAME);
+        if !country.is_empty() {
+            item.region = country;
+        }
+    }
+    item
+}
+
+#[derive(Default)]
+pub struct Keyboards {
+    pub layouts: Vec<Layout>,
+    pub active: usize,
+    handle: isize,
+}
+impl Keyboards {
+    pub fn selected(&self) -> Option<&Layout> {
+        self.layouts.get(self.active)
+    }
+
+    /// Refresh labels only on a layout change, or when the picker opens.
+    pub fn refresh(&mut self, window: isize, force: bool) -> bool {
+        let handle = current(window);
+        if !force && self.handle == handle && !self.layouts.is_empty() {
+            return false;
+        }
+        self.handle = handle;
+        let mut layouts = profiles().unwrap_or_default();
+        let mut handles = vec![HKL::default(); unsafe { GetKeyboardLayoutList(None) }.max(0) as usize];
+        let count = unsafe { GetKeyboardLayoutList(Some(&mut handles)) };
+        for h in handles.into_iter().take(count.max(0) as usize) {
+            let raw = h.0 as isize;
+            if raw != 0 && !layouts.iter().any(|l| l.profile.handle == raw) {
+                layouts.push(layout(raw));
+            }
+        }
+        let active = layouts.iter().position(|l| l.profile.handle == handle).unwrap_or_else(|| {
+            layouts.push(layout(handle));
+            layouts.len() - 1
+        });
+        let changed = self.active != active || self.layouts != layouts;
+        self.layouts = layouts;
+        self.active = active;
+        changed
+    }
+}
+
+/// Text Services also exposes input methods with the same language as another layout.
+fn profiles() -> Result<Vec<Layout>> {
+    unsafe {
+        let mgr = manager()?;
+        let names: ITfInputProcessorProfiles = mgr.cast()?;
+        let list = mgr.EnumProfiles(0)?;
+        let mut result = vec![];
+        let mut record = [TF_INPUTPROCESSORPROFILE::default()];
+        let mut count = 0;
+        while list.Next(&mut record, &mut count).is_ok() && count == 1 {
+            let p = record[0];
+            if p.dwFlags & TF_IPP_FLAG_ENABLED == 0 || p.catid != GUID_TFCAT_TIP_KEYBOARD || p.dwProfileType != TF_PROFILETYPE_INPUTPROCESSOR {
+                continue;
+            }
+            let handle = p.hklSubstitute.0 as isize;
+            let profile = Profile { handle, language: p.langid, class: p.clsid, id: p.guidProfile };
+            let name = names.GetLanguageProfileDescription(&p.clsid, p.langid, &p.guidProfile).map(|s| s.to_string()).unwrap_or_default();
+            let item = describe(profile, name);
+            if p.dwFlags & TF_IPP_FLAG_ACTIVE != 0 {
+                result.insert(0, item);
+            } else {
+                result.push(item);
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub fn select(p: Profile) -> Result<()> {
+    let kind = if p.class == GUID::zeroed() { TF_PROFILETYPE_KEYBOARDLAYOUT } else { TF_PROFILETYPE_INPUTPROCESSOR };
+    let hkl = if kind == TF_PROFILETYPE_KEYBOARDLAYOUT { HKL(p.handle as _) } else { HKL::default() };
+    unsafe { manager()?.ActivateProfile(kind, p.language, &p.class, &p.id, hkl, TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE) }
+}
+
+pub fn show_touch(window: isize) -> Result<bool> {
+    let interop = factory::<InputPane, IInputPaneInterop>()?;
+    let pane: InputPane = unsafe { interop.GetForWindow(hwnd(window))? };
+    pane.TryShow()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn windows_input_language_is_independent_of_the_shell_translation() {
+        assert_eq!(layout(0x04090409).code, "ENG");
+        assert_eq!(layout(0x04090409).region, "US");
+        assert_eq!(layout(0x04090809).region, "US");
+        assert_ne!(layout(0x04090809).language, layout(0x04090409).language);
+        assert_eq!(layout(0x042a042a).code, "VIE");
+        let mut k = Keyboards::default();
+        assert!(k.refresh(crate::wins::foreground(), true));
+        assert!(k.selected().is_some());
+    }
+}

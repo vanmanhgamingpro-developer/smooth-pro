@@ -1,0 +1,49 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Smooth Pro" Manufacturer="100dayvibecoding" Version="$(var.Version)"
+           UpgradeCode="B4A41F85-DA0C-4FE8-B84F-69DF2D8C4931" Language="1033" Scope="perUser" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Smooth Pro is already installed."
+                  AllowSameVersionUpgrades="yes" Schedule="afterInstallExecute" />
+    <!-- A rebuilt MSI can carry a newer binary with the same Cargo file version. -->
+    <SetProperty Id="REINSTALLMODE" Value="emus" Before="CostInitialize" Sequence="execute"
+                 Condition="WIX_UPGRADE_DETECTED AND NOT REINSTALLMODE" />
+    <!-- The running copy and its watchdog both hold the old image. Run the
+         incoming quit handler from the MSI cache so the payload can be replaced.
+         InstallValidate still handles any remaining locks through Restart Manager. -->
+    <Binary Id="SmoothMaintenance" SourceFile="$(var.Payload)" />
+    <CustomAction Id="CloseSmooth" BinaryRef="SmoothMaintenance" ExeCommand="--quit &quot;[#SmoothExe]&quot;"
+                  Execute="immediate" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="CloseSmooth" Before="InstallValidate"
+              Condition="WIX_UPGRADE_DETECTED OR (Installed AND NOT UPGRADINGPRODUCTCODE)" />
+    </InstallExecuteSequence>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="WINBUILD">
+      <RegistrySearch Id="BuildNumber" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR (VersionNT64 AND WINBUILD &gt;= 22000)" Message="Smooth Pro requires Windows 11 x64." />
+    <Icon Id="Smooth.ico" SourceFile="..\crates\shell\res\smooth.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Smooth.ico" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="obj\License.rtf" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Smooth Pro" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="StartupFolder" />
+    <Feature Id="Smooth" Title="Smooth Pro" Level="1">
+      <Component Id="Application" Directory="INSTALLFOLDER" Guid="82E83C7D-9617-49DA-A705-8171919D4E4B">
+        <File Id="SmoothExe" Name="smooth.exe" Source="$(var.Payload)" />
+        <RegistryValue Root="HKCU" Key="Software\Smooth Pro" Name="Version" Value="[ProductVersion]" Type="string" KeyPath="yes" />
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Smooth Pro" Target="[#SmoothExe]"
+                  WorkingDirectory="INSTALLFOLDER" Description="Smooth desktop shell for Windows 11" Icon="Smooth.ico" />
+        <RemoveFile Id="StartupLink" Directory="StartupFolder" Name="Smooth Pro.lnk" On="uninstall" />
+        <RemoveFolder Id="RemoveApp" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsIfEmpty" Directory="Programs" On="uninstall" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>
