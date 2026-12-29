@@ -348,10 +348,7 @@ pub fn idle_seconds() -> u32 {
 
 pub fn user_name() -> String {
     use windows::Win32::Security::Authentication::Identity::*;
-    let clean = |s: String| {
-        s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{3164}' | '\u{FEFF}'))
-            .to_string()
-    };
+    let clean = |s: String| s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{3164}' | '\u{FEFF}')).to_string();
     unsafe {
         let (mut b, mut n) = ([0u16; 256], 256u32);
         if GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) && n > 0 {
