@@ -1431,8 +1431,6 @@ impl App {
             Key::Keyboard(back) => {
                 if self.panel() != Some(&What::Keyboard) {
                     self.open(What::Keyboard, Some(self.here()), None);
-                } else {
-                    self.refresh_keyboard(true);
                 }
                 let n = self.st.keyboards.layouts.len();
                 if n > 1 {
@@ -1445,11 +1443,11 @@ impl App {
                 if self.panel() == Some(&What::Keyboard) {
                     let profile = self.st.keyboards.selected().map(|k| k.profile);
                     let target = if self.before() != 0 { self.before() } else { wins::foreground() };
-                    self.close(true);
                     if let Some(profile) = profile {
                         let _ = smooth_platform::keyboard::select_for(target, profile);
                     }
-                    self.later(Tick::InputLanguage, 100);
+                    self.close(true);
+                    self.later(Tick::InputLanguage, 200);
                 }
             }
             Key::LayoutChanged => self.later(Tick::InputLanguage, 80),
