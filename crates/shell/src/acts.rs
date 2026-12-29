@@ -373,8 +373,9 @@ impl App {
             }
 
             Act::Keyboard(profile) => {
+                let target = if self.before() != 0 { self.before() } else { wins::foreground() };
                 self.close(true);
-                if smooth_platform::keyboard::select(profile).is_err() {
+                if smooth_platform::keyboard::select_for(target, profile).is_err() {
                     self.say(tr("Keyboard layout"), tr("Use Win + Space to switch layouts"));
                 }
                 self.later(Tick::InputLanguage, 100);

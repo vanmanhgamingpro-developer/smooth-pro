@@ -201,6 +201,35 @@ pub fn select(p: Profile) -> Result<()> {
     unsafe { manager()?.ActivateProfile(kind, p.language, &p.class, &p.id, hkl, TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE) }
 }
 
+/// Switch the keyboard layout for a target window as well as the current session.
+pub fn select_for(window: isize, p: Profile) -> Result<()> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    let res = select(p);
+    let mut target_hkl = p.handle;
+    if target_hkl == 0 {
+        unsafe {
+            let mut handles = vec![HKL::default(); GetKeyboardLayoutList(None).max(0) as usize];
+            let count = GetKeyboardLayoutList(Some(&mut handles));
+            if let Some(found) = handles.into_iter().take(count.max(0) as usize).find(|h| (h.0 as usize as u16) == p.language) {
+                target_hkl = found.0 as isize;
+            }
+        }
+    }
+    if target_hkl != 0 && window != 0 {
+        unsafe {
+            let top = hwnd(window);
+            let tid = GetWindowThreadProcessId(top, None);
+            let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let focus = if tid != 0 && GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() { info.hwndFocus } else { top };
+            let _ = PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl));
+            if focus != top {
+                let _ = PostMessageW(Some(top), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl));
+            }
+        }
+    }
+    res
+}
+
 pub fn show_touch(window: isize) -> Result<bool> {
     let interop = factory::<InputPane, IInputPaneInterop>()?;
     let pane: InputPane = unsafe { interop.GetForWindow(hwnd(window))? };

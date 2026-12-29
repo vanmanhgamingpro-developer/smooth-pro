@@ -1437,7 +1437,8 @@ impl App {
                 if n > 1 {
                     let next = if back { (self.st.keyboards.active + n - 1) % n } else { (self.st.keyboards.active + 1) % n };
                     let profile = self.st.keyboards.layouts[next].profile;
-                    let _ = smooth_platform::keyboard::select(profile);
+                    let target = if self.before() != 0 { self.before() } else { wins::foreground() };
+                    let _ = smooth_platform::keyboard::select_for(target, profile);
                     self.st.keyboards.active = next;
                     self.dirty |= topic::KEYBOARD;
                     self.later(Tick::InputLanguage, 120);
