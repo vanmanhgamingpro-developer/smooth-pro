@@ -18,6 +18,7 @@ pub enum Key {
     Quick,
     Tray,
     Calendar,
+    Tasks,
     Keyboard(bool),
     KeyboardDone,
     LayoutChanged,
@@ -187,6 +188,9 @@ impl Machine {
             if let Some(k) = k {
                 return Verdict { swallow: true, mask: false, key: (down && !(was && k == Key::Mute)).then_some(k) };
             }
+        }
+        if v == VK_ESCAPE && self.shift && !self.alt && !self.win && on.win && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Tasks) };
         }
         if v == VK_TAB && self.alt && !self.win && on.alt_tab {
             self.alt_kept = true;

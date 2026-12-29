@@ -1428,6 +1428,7 @@ impl App {
             Key::Clips => toggle(self, What::Clips),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Calendar => toggle(self, What::Calendar),
+            Key::Tasks => toggle(self, What::Tasks),
             Key::Keyboard(back) => {
                 if self.panel() != Some(&What::Keyboard) {
                     self.open(What::Keyboard, Some(self.here()), None);

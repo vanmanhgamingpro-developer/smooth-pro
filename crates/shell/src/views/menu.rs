@@ -238,7 +238,7 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 i(g::WINDOW, tr("Taskbar settings"), Act::Url("ms-settings:taskbar".into())),
                 None,
                 i(if st.cfg.context.presentation { g::CHECK } else { g::SCREEN }, tr("Presentation mode"), Act::Set(Rc::new(|c| c.context.presentation ^= true))),
-                i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+                i(g::SPEED, tr("Task Manager"), Act::Open(What::Tasks)),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),

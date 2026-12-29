@@ -169,7 +169,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         let action = match st.cfg.bar.widgets.actions.get(&i).copied().unwrap_or_default() {
             WidgetAction::Panel => Act::Toggle(What::Widget(i)),
             WidgetAction::Settings => Act::Design(crate::editor::Command::Widget(i)),
-            WidgetAction::TaskManager => Act::Url("taskmgr.exe".into()),
+            WidgetAction::TaskManager => Act::Open(What::Tasks),
         };
         Some((tr(s).to_string(), action))
     };
