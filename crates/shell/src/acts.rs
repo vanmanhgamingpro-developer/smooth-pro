@@ -169,6 +169,18 @@ impl App {
                 self.later(Tick::Stats, 0);
                 self.dirty |= topic::STATS;
             }
+            Act::TasksTab(tab) => {
+                self.st.tasks_tab = tab;
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
+            Act::TasksPerf(perf) => {
+                self.st.tasks_perf = perf;
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
+            Act::SelectTask(pid) => {
+                self.st.tasks_selected = pid;
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
             Act::Window(h) => {
                 if self.panel() == Some(&What::Switcher) {
                     self.end_switch();

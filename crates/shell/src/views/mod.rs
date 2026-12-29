@@ -169,7 +169,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Widget(I::Apps) => ("more".into(), st.draft(Field::FindApp).to_owned()),
-        What::Tasks => (format!("tasks:{}", st.tasks_by_memory), st.draft(Field::FindTasks).to_owned()),
+        What::Tasks => (format!("tasks:{}:{}:{}:{}", st.tasks_by_memory, st.tasks_tab, st.tasks_perf, st.tasks_selected), st.draft(Field::FindTasks).to_owned()),
         What::Settings(_) if settings::find::active(st) => ("settings".into(), "find".into()),
         What::Settings(Page::Apps) => ("settings".into(), format!("apps{:?}", st.editing_button)),
         What::Settings(Page::Widgets) => ("settings".into(), format!("widgets{:?}", st.editor.widget)),
