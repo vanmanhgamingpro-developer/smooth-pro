@@ -5,7 +5,7 @@ use windows::Win32::Globalization::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::WinRT::IInputPaneInterop;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ActivateKeyboardLayout, GetKeyboardLayout, GetKeyboardLayoutList, HKL, KLF_ACTIVATE};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::ViewManagement::InputPane;
@@ -198,7 +198,15 @@ fn profiles() -> Result<Vec<Layout>> {
 pub fn select(p: Profile) -> Result<()> {
     let kind = if p.class == GUID::zeroed() { TF_PROFILETYPE_KEYBOARDLAYOUT } else { TF_PROFILETYPE_INPUTPROCESSOR };
     let hkl = if kind == TF_PROFILETYPE_KEYBOARDLAYOUT { HKL(p.handle as _) } else { HKL::default() };
-    unsafe { manager()?.ActivateProfile(kind, p.language, &p.class, &p.id, hkl, TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE) }
+    unsafe {
+        let mgr = manager()?;
+        let res = mgr.ActivateProfile(kind, p.language, &p.class, &p.id, hkl, TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
+        if res.is_err() && kind == TF_PROFILETYPE_KEYBOARDLAYOUT && p.handle != 0 {
+            let _ = ActivateKeyboardLayout(hkl, KLF_ACTIVATE);
+            return mgr.ActivateProfile(kind, p.language, &p.class, &p.id, hkl, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
+        }
+        res
+    }
 }
 
 /// Switch the keyboard layout for a target window as well as the current session.
@@ -215,19 +223,24 @@ pub fn select_for(window: isize, p: Profile) -> Result<()> {
             }
         }
     }
+    let mut posted = false;
     if target_hkl != 0 && window != 0 {
         unsafe {
             let top = hwnd(window);
             let tid = GetWindowThreadProcessId(top, None);
             let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
             let focus = if tid != 0 && GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() { info.hwndFocus } else { top };
-            let _ = PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl));
+            posted |= PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl)).is_ok();
             if focus != top {
-                let _ = PostMessageW(Some(top), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl));
+                posted |= PostMessageW(Some(top), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl)).is_ok();
             }
         }
     }
-    res
+    if posted {
+        Ok(())
+    } else {
+        res
+    }
 }
 
 pub fn show_touch(window: isize) -> Result<bool> {
