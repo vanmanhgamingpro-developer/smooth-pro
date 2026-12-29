@@ -1822,7 +1822,7 @@ impl App {
             self.prepare(&what);
         }
         self.dirty |= topic::VIEW;
-        if what != What::Switcher && !self.run.hands_off {
+        if !matches!(what, What::Switcher | What::Keyboard) && !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {

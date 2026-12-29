@@ -1429,6 +1429,29 @@ impl App {
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Calendar => toggle(self, What::Calendar),
             Key::Tasks => toggle(self, What::Tasks),
+            Key::Keyboard(back) => {
+                if self.panel() != Some(&What::Keyboard) {
+                    self.open(What::Keyboard, Some(self.here()), None);
+                }
+                let n = self.st.keyboards.layouts.len();
+                if n > 1 {
+                    let next = if back { (self.st.keyboards.active + n - 1) % n } else { (self.st.keyboards.active + 1) % n };
+                    self.st.keyboards.active = next;
+                    self.dirty |= topic::KEYBOARD;
+                }
+            }
+            Key::KeyboardDone => {
+                if self.panel() == Some(&What::Keyboard) {
+                    let profile = self.st.keyboards.selected().map(|k| k.profile);
+                    let target = wins::foreground();
+                    let target = if self.screens.iter().any(|s| s.input == target) { self.before() } else { target };
+                    self.close(false);
+                    if let Some(profile) = profile {
+                        let _ = smooth_platform::keyboard::select_for(target, profile);
+                    }
+                    self.later(Tick::InputLanguage, 250);
+                }
+            }
             Key::LayoutChanged => self.later(Tick::InputLanguage, 80),
             Key::Tray => {
                 let monitor = self.here();
