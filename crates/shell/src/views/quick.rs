@@ -217,10 +217,10 @@ fn main(ui: &mut Ui, mut a: Rect, scrolled: bool) {
     let mut volume = a.cut_top(38.0);
     let button = volume.cut_right(38.0);
     volume.cut_right(6.0);
-    ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
-    let vol_text = if st.sound.muted { tr("Muted").to_owned() } else { percent(st.sound.volume) };
-    let vol_color = if !st.sound.muted && st.sound.volume > 0.88 { c.on_accent } else { c.text };
-    ui.right(&vol_text, volume.inset(14.0, 0.0), 12.0, 600, vol_color);
+    let level = if st.sound.muted { 0.0 } else { st.sound.volume };
+    let pct = if st.sound.muted { tr("Muted").to_string() } else { percent(st.sound.volume) };
+    ui.slider(volume, level, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
+    ui.right(&pct, volume.inset(14.0, 0.0), 12.0, 600, if level > 0.86 { c.on_accent } else { c.text });
     a.cut_top(10.0);
 
     let label = tr("Volume mixer");
