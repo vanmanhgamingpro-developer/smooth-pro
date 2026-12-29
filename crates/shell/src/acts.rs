@@ -171,6 +171,9 @@ impl App {
             }
             Act::TasksTab(tab) => {
                 self.st.tasks_tab = tab;
+                if tab == 1 && self.st.sys_info.cpu_name.is_empty() {
+                    self.st.sys_info = smooth_platform::stats::system_info();
+                }
                 if tab == 3 && self.st.startup.is_empty() {
                     self.st.startup = smooth_platform::stats::startup_apps();
                 }
@@ -193,6 +196,26 @@ impl App {
             Act::ClearTasksSearch => {
                 self.st.drafts.remove(&Field::FindTasks);
                 self.dirty |= topic::EDIT | topic::STATS | topic::VIEW;
+            }
+            Act::RunNewTask => smooth_platform::stats::run_new_task(),
+            Act::SelectStartup(name) => {
+                self.st.tasks_startup_sel = Some(name);
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
+            Act::ToggleStartup(name, enabled) => {
+                if smooth_platform::stats::set_startup_enabled(&name, enabled) {
+                    self.st.startup = smooth_platform::stats::startup_apps();
+                }
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
+            Act::SelectService(name) => {
+                self.st.tasks_service_sel = Some(name);
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
+            Act::ServiceAction(name, op) => {
+                let _ = smooth_platform::stats::service_control(&name, op);
+                self.st.services = smooth_platform::stats::services();
+                self.dirty |= topic::STATS | topic::VIEW;
             }
             Act::Window(h) => {
                 if self.panel() == Some(&What::Switcher) {

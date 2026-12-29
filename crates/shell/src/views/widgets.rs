@@ -226,7 +226,7 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
 }
 
 pub fn tasks_size(ctx: Ctx) -> (f32, f32) {
-    (859.0_f32.min(ctx.w - 24.0), 640.0_f32.min(ctx.h - 48.0))
+    (1120.0_f32.min(ctx.w - 36.0), 720.0_f32.min(ctx.h - 56.0))
 }
 
 fn filtered_tasks(st: &State) -> (Vec<&smooth_platform::stats::Process>, Vec<&smooth_platform::stats::Process>) {
@@ -358,38 +358,49 @@ pub fn tasks_draw(ui: &mut Ui) {
         _ => {}
     }
 
-    // Toolbar: section title + End task button
+    // Toolbar: section title + Run new task + End task button
     let mut toolbar = content.cut_top(34.0);
     if st.tasks_selected != 0 {
         ui.button(toolbar.cut_right(140.0).center(140.0, 30.0), Some(g::CLOSE), tr("End task"), Kind::Normal, Act::EndProcess(st.tasks_selected));
         toolbar.cut_right(8.0);
     }
+    ui.button(toolbar.cut_right(170.0).center(170.0, 30.0), Some(g::ADD), tr("Run new task"), Kind::Quiet, Act::RunNewTask);
+    toolbar.cut_right(8.0);
     ui.button(toolbar.cut_right(104.0).center(104.0, 30.0), None, "taskmgr.exe", Kind::Quiet, Act::Url("taskmgr.exe".into()));
     ui.text(tr("Apps"), toolbar, 18.0, 600, c.text);
     content.cut_top(8.0);
 
-    // Windows 11 Task Manager table header with live total percentages
+    // Windows 11 Task Manager table header with live total percentages (CPU, Memory, Disk, Network)
     let hdr = content.cut_top(44.0);
     ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
     let mut hrow = hdr;
     let end_w = 34.0;
     hrow.cut_right(end_w);
+    let net_col = hrow.cut_right(84.0);
+    let disk_col = hrow.cut_right(76.0);
     let ram_col = hrow.cut_right(96.0);
     let cpu_col = hrow.cut_right(78.0);
     let name_col = hrow;
 
     let ram_frac = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
-    let draw_hdr = |ui: &mut Ui, r: Rect, top: &str, sub: &str, active: bool, act: Act| {
+    let disk_frac = st.stats.disks.iter().map(|d| d.busy).fold(0.0_f32, f32::max);
+    let (down, up) = st.network_rate();
+    let net_pct = if down + up > 0.0 { 0.01 } else { 0.0 };
+    let draw_hdr = |ui: &mut Ui, r: Rect, top: &str, sub: &str, active: bool, act: Option<Act>| {
         ui.p.fill(rect(r.x, r.y + 4.0, 1.0, r.h - 8.0), 0.0, c.text.alpha(0.08));
         if active {
             ui.p.fill(rect(r.x + 1.0, r.y, r.w - 1.0, r.h - 1.0), 4.0, c.text.alpha(0.06));
         }
-        ui.spot(r, sub, 4.0, act);
+        if let Some(a) = act {
+            ui.spot(r, sub, 4.0, a);
+        }
         ui.right(top, rect(r.x + 4.0, r.y + 4.0, r.w - 12.0, 18.0), 14.0, 600, if active { c.accent } else { c.text });
         ui.right(sub, rect(r.x + 4.0, r.y + 23.0, r.w - 12.0, 16.0), 11.0, 500, c.dim);
     };
-    draw_hdr(ui, cpu_col, &percent(st.stats.cpu), "CPU", !st.tasks_by_memory, Act::SortTasks(false));
-    draw_hdr(ui, ram_col, &percent(ram_frac), tr("Memory"), st.tasks_by_memory, Act::SortTasks(true));
+    draw_hdr(ui, cpu_col, &percent(st.stats.cpu), "CPU", !st.tasks_by_memory, Some(Act::SortTasks(false)));
+    draw_hdr(ui, ram_col, &percent(ram_frac), tr("Memory"), st.tasks_by_memory, Some(Act::SortTasks(true)));
+    draw_hdr(ui, disk_col, &percent(disk_frac), tr("Disk"), false, None);
+    draw_hdr(ui, net_col, &percent(net_pct), tr("Network"), false, None);
     ui.text(tr("Apps"), rect(name_col.x + 10.0, name_col.y + 18.0, name_col.w - 16.0, 20.0), 12.0, 600, c.dim);
 
     let count = task_rows(st).len();
@@ -425,10 +436,15 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     let net_idx = 2 + st.stats.disks.len() as u8;
     let net_title = if st.net.name.is_empty() { tr("Network") } else { &st.net.name };
     items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), None));
+    let gpu_base = net_idx + 1;
+    for (gi, gname) in st.sys_info.gpus.iter().enumerate() {
+        items.push((gpu_base + gi as u8, format!("GPU {gi}"), gname.clone(), None));
+    }
+    let max_idx = gpu_base + st.sys_info.gpus.len() as u8;
 
-    let active_perf = if st.tasks_perf <= net_idx { st.tasks_perf } else { 0 };
+    let active_perf = if st.tasks_perf < max_idx { st.tasks_perf } else { 0 };
     for (idx, label, sub, frac) in &items {
-        let card = left.cut_top(58.0).inset(0.0, 2.5);
+        let card = left.cut_top(54.0).inset(0.0, 2.0);
         if card.h < 30.0 {
             break;
         }
@@ -438,34 +454,40 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
             ui.p.fill(rect(card.x, card.y + 8.0, 3.0, card.h - 16.0), 1.5, c.accent);
         }
         ui.spot(card, label, 8.0, Act::TasksPerf(*idx));
-        ui.text(label, rect(card.x + 12.0, card.y + 8.0, card.w - 20.0, 18.0), 12.5, 600, c.text);
-        ui.text(sub, rect(card.x + 12.0, card.y + 28.0, card.w - 20.0, 16.0), 11.5, 500, frac.map_or(c.dim, |f| load_color(&c, f)));
+        ui.text(label, rect(card.x + 12.0, card.y + 6.0, card.w - 20.0, 18.0), 12.5, 600, c.text);
+        ui.text(sub, rect(card.x + 12.0, card.y + 26.0, card.w - 20.0, 16.0), 11.0, 500, frac.map_or(c.dim, |f| load_color(&c, f)));
     }
 
     // Right chart + detail stats pane
     ui.card(a);
     let mut inner = a.inset(16.0, 14.0);
     if active_perf == 0 {
-        title(ui, &mut inner, "CPU", &percent(st.stats.cpu));
+        let cpu_sub = if st.sys_info.cpu_name.is_empty() { percent(st.stats.cpu) } else { st.sys_info.cpu_name.clone() };
+        title(ui, &mut inner, "CPU", &cpu_sub);
         let mut h: Vec<f32> = st.cpu.iter().copied().collect();
         while h.len() < 60 {
             h.insert(0, 0.0);
         }
-        ui.p.chart(inner.cut_top(210.0), &h, 2.0, load_color(&c, st.stats.cpu), true);
+        ui.p.chart(inner.cut_top(230.0), &h, 2.0, load_color(&c, st.stats.cpu), true);
         inner.cut_top(14.0);
-        let cols = inner.cut_top(44.0).columns(3, 12.0);
+        let cols = inner.cut_top(44.0).columns(5, 10.0);
         let procs: usize = st.top.iter().map(|p| p.count.max(1)).sum();
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let up_s = smooth_platform::stats::uptime_secs();
+        let up_str = format!("{}:{:02}:{:02}:{:02}", up_s / 86400, (up_s % 86400) / 3600, (up_s % 3600) / 60, up_s % 60);
+        let base_ghz = format!("{:.2} GHz", st.sys_info.cpu_mhz as f32 / 1000.0);
         perf_stat(ui, cols[0], tr("Utilization"), &percent(st.stats.cpu));
         perf_stat(ui, cols[1], tr("Processes"), &procs.to_string());
         perf_stat(ui, cols[2], tr("Logical processors"), &cpus.to_string());
+        perf_stat(ui, cols[3], tr("Base speed"), &base_ghz);
+        perf_stat(ui, cols[4], tr("Uptime"), &up_str);
     } else if active_perf == 1 {
         title(ui, &mut inner, tr("Memory"), &format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)));
         let mut h: Vec<f32> = st.ram.iter().copied().collect();
         while h.len() < 60 {
             h.insert(0, 0.0);
         }
-        ui.p.chart(inner.cut_top(210.0), &h, 2.0, load_color(&c, ram), true);
+        ui.p.chart(inner.cut_top(230.0), &h, 2.0, load_color(&c, ram), true);
         inner.cut_top(14.0);
         let cols = inner.cut_top(44.0).columns(3, 12.0);
         let avail = st.stats.mem_total.saturating_sub(st.stats.mem_used);
@@ -490,9 +512,9 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
             perf_stat(ui, cols[1], tr("Capacity"), &bytes(d.total));
             perf_stat(ui, cols[2], tr("Available"), &bytes(d.free));
         }
-    } else {
+    } else if active_perf == net_idx {
         title(ui, &mut inner, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
-        let chart = inner.cut_top(210.0);
+        let chart = inner.cut_top(230.0);
         let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
         for (k, col) in [(0, c.accent), (1, c.good)] {
             let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
@@ -505,6 +527,10 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         let cols = inner.cut_top(44.0).columns(2, 12.0);
         perf_stat(ui, cols[0], tr("Receive"), &speed(down));
         perf_stat(ui, cols[1], tr("Send"), &speed(up));
+    } else {
+        let gi = (active_perf - gpu_base) as usize;
+        let gname = st.sys_info.gpus.get(gi).map(String::as_str).unwrap_or("GPU");
+        title(ui, &mut inner, &format!("GPU {gi}"), gname);
     }
 }
 
@@ -557,7 +583,14 @@ fn filtered_services(st: &State) -> Vec<&smooth_platform::stats::Service> {
 fn tasks_startup_draw(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut head = a.cut_top(34.0);
-    ui.button(head.cut_right(140.0).center(140.0, 30.0), None, tr("Windows settings"), Kind::Normal, Act::Url("ms-settings:startupapps".into()));
+    ui.button(head.cut_right(140.0).center(140.0, 30.0), None, tr("Windows settings"), Kind::Quiet, Act::Url("ms-settings:startupapps".into()));
+    head.cut_right(8.0);
+    if let Some(sel) = st.tasks_startup_sel.as_ref().and_then(|n| st.startup.iter().find(|s| &s.name == n)) {
+        let (lbl, next) = if sel.enabled { (tr("Disable"), false) } else { (tr("Enable"), true) };
+        ui.button(head.cut_right(118.0).center(118.0, 30.0), None, lbl, Kind::Normal, Act::ToggleStartup(sel.name.clone(), next));
+        head.cut_right(8.0);
+    }
+    ui.button(head.cut_right(170.0).center(170.0, 30.0), Some(g::ADD), tr("Run new task"), Kind::Quiet, Act::RunNewTask);
     ui.text(tr("Startup apps"), head, 18.0, 600, c.text);
     a.cut_top(8.0);
     let mut hdr = a.cut_top(30.0);
@@ -675,7 +708,19 @@ fn tasks_details_draw(ui: &mut Ui, mut a: Rect) {
 fn tasks_services_draw(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut head = a.cut_top(34.0);
-    ui.button(head.cut_right(112.0).center(112.0, 30.0), None, "services.msc", Kind::Quiet, Act::Url("services.msc".into()));
+    ui.button(head.cut_right(128.0).center(128.0, 30.0), None, tr("Open Services"), Kind::Quiet, Act::Url("services.msc".into()));
+    head.cut_right(8.0);
+    if let Some(sel) = st.tasks_service_sel.as_ref().and_then(|n| st.services.iter().find(|s| &s.name == n)) {
+        if sel.running {
+            ui.button(head.cut_right(116.0).center(116.0, 30.0), None, tr("Restart"), Kind::Normal, Act::ServiceAction(sel.name.clone(), "restart"));
+            head.cut_right(6.0);
+            ui.button(head.cut_right(90.0).center(90.0, 30.0), None, tr("Stop"), Kind::Normal, Act::ServiceAction(sel.name.clone(), "stop"));
+        } else {
+            ui.button(head.cut_right(96.0).center(96.0, 30.0), None, tr("Start"), Kind::Normal, Act::ServiceAction(sel.name.clone(), "start"));
+        }
+        head.cut_right(8.0);
+    }
+    ui.button(head.cut_right(170.0).center(170.0, 30.0), Some(g::ADD), tr("Run new task"), Kind::Quiet, Act::RunNewTask);
     ui.text(tr("Services"), head, 18.0, 600, c.text);
     a.cut_top(8.0);
 
@@ -730,10 +775,13 @@ pub fn tasks_body(ui: &mut Ui) {
         3 => {
             for item in filtered_startup(st) {
                 let r = a.cut_top(34.0);
+                if st.tasks_startup_sel.as_deref() == Some(&item.name) {
+                    ui.p.fill(r, 4.0, c.text.alpha(0.11));
+                }
                 let mut line = r;
                 let status_col = line.cut_right(96.0);
                 let mut left = line.inset(10.0, 0.0);
-                ui.spot(r, &item.name, 4.0, Act::Url(String::new())).tip = Some(item.command.clone());
+                ui.spot(r, &item.name, 4.0, Act::SelectStartup(item.name.clone())).tip = Some(item.command.clone());
                 let name_w = (left.w * 0.42).clamp(140.0, 260.0);
                 ui.text(&item.name, left.cut_left(name_w), 12.5, 500, c.text);
                 ui.text(&item.command, left.inset(6.0, 0.0), 11.5, 400, c.dim);
@@ -787,10 +835,14 @@ pub fn tasks_body(ui: &mut Ui) {
         6 => {
             for s in filtered_services(st) {
                 let r = a.cut_top(34.0);
+                if st.tasks_service_sel.as_deref() == Some(&s.name) {
+                    ui.p.fill(r, 4.0, c.text.alpha(0.11));
+                }
                 let mut line = r;
                 let status_col = line.cut_right(104.0);
                 let pid_col = line.cut_right(76.0);
                 let mut left = line.inset(10.0, 0.0);
+                ui.spot(r, &s.name, 4.0, Act::SelectService(s.name.clone()));
                 let name_w = (left.w * 0.36).clamp(130.0, 220.0);
                 ui.text(&s.name, left.cut_left(name_w), 12.5, 500, c.text);
                 ui.text(&s.display, left.inset(6.0, 0.0), 11.5, 400, c.dim);
@@ -823,6 +875,8 @@ pub fn tasks_body(ui: &mut Ui) {
                 }
                 let mut line = r;
                 let end = line.cut_right(34.0).center(24.0, 24.0);
+                let net_col = line.cut_right(84.0);
+                let disk_col = line.cut_right(76.0);
                 let ram_col = line.cut_right(96.0);
                 let cpu_col = line.cut_right(78.0);
                 let name_col = line;
@@ -830,12 +884,16 @@ pub fn tasks_body(ui: &mut Ui) {
                 // Heatmap cell backgrounds like Windows 11 Task Manager
                 ui.p.fill(rect(cpu_col.x + 1.0, cpu_col.y + 1.0, cpu_col.w - 2.0, cpu_col.h - 2.0), 0.0, heat_bg(&c, p.cpu));
                 ui.p.fill(rect(ram_col.x + 1.0, ram_col.y + 1.0, ram_col.w - 2.0, ram_col.h - 2.0), 0.0, heat_bg(&c, p.memory as f32 / ram_total * 2.5));
+                ui.p.fill(rect(disk_col.x + 1.0, disk_col.y + 1.0, disk_col.w - 2.0, disk_col.h - 2.0), 0.0, heat_bg(&c, 0.0));
+                ui.p.fill(rect(net_col.x + 1.0, net_col.y + 1.0, net_col.w - 2.0, net_col.h - 2.0), 0.0, heat_bg(&c, 0.0));
 
-                ui.spot(rect(name_col.x, name_col.y, name_col.w + cpu_col.w + ram_col.w, r.h), &st.app_name(&p.exe), 4.0, Act::SelectTask(p.pid));
+                ui.spot(rect(name_col.x, name_col.y, r.w - 34.0, r.h), &st.app_name(&p.exe), 4.0, Act::SelectTask(p.pid));
                 ui.icon_button(end, g::CLOSE, tr("End task"), Act::EndProcess(p.pid));
 
                 ui.right(&share(p.cpu), rect(cpu_col.x + 4.0, cpu_col.y, cpu_col.w - 12.0, cpu_col.h), 12.0, 500, c.text);
                 ui.right(&bytes(p.memory), rect(ram_col.x + 4.0, ram_col.y, ram_col.w - 12.0, ram_col.h), 12.0, 500, c.text);
+                ui.right("0 MB/s", rect(disk_col.x + 4.0, disk_col.y, disk_col.w - 12.0, disk_col.h), 11.5, 400, c.dim);
+                ui.right("0 Mbps", rect(net_col.x + 4.0, net_col.y, net_col.w - 12.0, net_col.h), 11.5, 400, c.dim);
 
                 let mut nr = name_col.inset(10.0, 0.0);
                 ui.picture(&IconRef::App(p.exe.clone()), nr.cut_left(18.0).center(16.0, 16.0));

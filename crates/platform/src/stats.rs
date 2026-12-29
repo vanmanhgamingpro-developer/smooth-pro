@@ -244,6 +244,82 @@ pub fn services() -> Vec<Service> {
     list
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SystemInfo {
+    pub cpu_name: String,
+    pub cpu_mhz: u32,
+    pub gpus: Vec<String>,
+}
+
+/// Hardware CPU name, base MHz, and display adapter names from Windows.
+pub fn system_info() -> SystemInfo {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let cpu_name = crate::util::reg_text(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default().trim().to_string();
+    let cpu_mhz = crate::util::reg_u32(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz").unwrap_or(0);
+    let mut gpus = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut dev = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        if !unsafe { EnumDisplayDevicesW(None, i, &mut dev, 0) }.as_bool() {
+            break;
+        }
+        let name = crate::util::text(&dev.DeviceString);
+        if !name.is_empty() && !name.contains("Microsoft Basic") && !gpus.contains(&name) {
+            gpus.push(name);
+        }
+        i += 1;
+    }
+    SystemInfo { cpu_name, cpu_mhz, gpus }
+}
+
+/// System uptime in seconds.
+pub fn uptime_secs() -> u64 {
+    unsafe { GetTickCount64() / 1000 }
+}
+
+/// Enable or disable a Run startup entry in Windows StartupApproved.
+pub fn set_startup_enabled(name: &str, enabled: bool) -> bool {
+    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE};
+    let mut h = HKEY::default();
+    let ok = unsafe {
+        RegCreateKeyExW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None)
+    }
+    .is_ok();
+    if !ok {
+        return false;
+    }
+    let wname: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let data: [u8; 12] = [if enabled { 0x02 } else { 0x03 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let res = unsafe { RegSetValueExW(h, PCWSTR(wname.as_ptr()), None, REG_BINARY, Some(&data)) }.is_ok();
+    unsafe {
+        let _ = RegCloseKey(h);
+    }
+    res
+}
+
+/// Start, stop, or restart a Windows service via sc.exe.
+pub fn service_control(name: &str, action: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let run = |cmd: &str| std::process::Command::new("sc.exe").args([cmd, name]).creation_flags(CREATE_NO_WINDOW.0).output().is_ok_and(|o| o.status.success());
+    match action {
+        "start" => run("start"),
+        "stop" => run("stop"),
+        "restart" => {
+            let _ = run("stop");
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            run("start")
+        }
+        _ => false,
+    }
+}
+
+/// Open the native Windows Run dialog ("Run new task").
+pub fn run_new_task() {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("rundll32.exe").args(["shell32.dll,#61"]).creation_flags(CREATE_NO_WINDOW.0).spawn();
+}
+
 pub fn adapters() -> Vec<(u32, String)> {
     unsafe {
         let mut table = std::ptr::null_mut();
