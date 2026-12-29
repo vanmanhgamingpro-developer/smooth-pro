@@ -160,7 +160,14 @@ impl App {
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");
+                } else {
+                    self.later(Tick::Stats, 150);
                 }
+            }
+            Act::SortTasks(by_memory) => {
+                self.st.tasks_by_memory = by_memory;
+                self.later(Tick::Stats, 0);
+                self.dirty |= topic::STATS;
             }
             Act::Window(h) => {
                 if self.panel() == Some(&What::Switcher) {
@@ -644,7 +651,7 @@ impl App {
                     }
                 }
             }
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::FindTasks => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };

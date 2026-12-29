@@ -34,6 +34,8 @@ pub struct Stats {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
     pub exe: String,
+    pub pid: u32,
+    pub count: usize,
     pub cpu: f32,
     pub memory: u64,
 }
@@ -130,8 +132,9 @@ impl Sampler {
                             Some(o) => {
                                 o.cpu += cpu;
                                 o.memory += c.PrivateUsage as u64;
+                                o.count += 1;
                             }
-                            None => out.push(Process { exe, cpu, memory: c.PrivateUsage as u64 }),
+                            None => out.push(Process { exe, pid, count: 1, cpu, memory: c.PrivateUsage as u64 }),
                         }
                     }
                 }

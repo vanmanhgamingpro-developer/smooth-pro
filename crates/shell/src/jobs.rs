@@ -210,7 +210,7 @@ pub fn stats(link: &Link) -> Sender<(Option<bool>, String)> {
             let (top, adapter) = top;
             let index = if adapter.is_empty() { 0 } else { os::stats::adapters().into_iter().find(|a| a.1 == adapter).map_or(u32::MAX, |a| a.0) };
             let now = s.sample_on(index);
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            link.send(Msg::Stats(now, top.map(|m| s.top(60, m))));
         }
     });
     tx

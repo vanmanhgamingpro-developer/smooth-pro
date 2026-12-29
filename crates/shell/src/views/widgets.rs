@@ -36,7 +36,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory if st.cfg.bar.resource_cluster => {
                 let rows = resource_cards(st).len().max(1).div_ceil(2);
                 let gaps = rows.saturating_sub(1) as f32 * RESOURCE_CARD_GAP;
-                (500.0, PAD * 2.0 + 34.0 + rows as f32 * RESOURCE_CARD_H + gaps + 12.0)
+                (500.0, PAD * 2.0 + 34.0 + rows as f32 * RESOURCE_CARD_H + gaps + 54.0)
             }
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -220,6 +220,95 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
             ui.p.fill(track, 1.0, c.track);
             ui.p.fill(rect(track.x, track.y, track.w * fraction.clamp(0.0, 1.0), track.h), 1.0, load_color(&c, fraction));
         }
+    }
+    a.cut_top(10.0);
+    ui.button(a.cut_top(34.0), Some(g::SPEED), tr("Task Manager"), Kind::Normal, Act::Open(What::Tasks));
+}
+
+pub fn tasks_size(ctx: Ctx) -> (f32, f32) {
+    (700.0_f32.min(ctx.w - 24.0), 580.0_f32.min(ctx.h - 90.0))
+}
+
+fn filtered_tasks(st: &State) -> Vec<&smooth_platform::stats::Process> {
+    let q = st.draft(Field::FindTasks).trim().to_ascii_lowercase();
+    st.top
+        .iter()
+        .filter(|p| {
+            if q.is_empty() {
+                return true;
+            }
+            let name = st.app_name(&p.exe).to_ascii_lowercase();
+            let exe = p.exe.to_ascii_lowercase();
+            name.contains(&q) || exe.contains(&q)
+        })
+        .collect()
+}
+
+pub fn tasks_draw(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let mut head = a.cut_top(34.0);
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    head.cut_right(6.0);
+    ui.button(head.cut_right(116.0).center(116.0, 30.0), None, "taskmgr.exe", Kind::Quiet, Act::Url("taskmgr.exe".into()));
+    ui.text(tr("Task Manager"), head, 17.0, 600, c.text);
+    a.cut_top(10.0);
+
+    let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
+    let disk = st.stats.disks.iter().map(|d| d.busy).fold(0.0_f32, f32::max);
+    let (down, up) = st.network_rate();
+    let stats_row = a.cut_top(48.0).columns(4, 8.0);
+    let cards = [
+        ("CPU", percent(st.stats.cpu), Some(st.stats.cpu)),
+        (tr("Memory"), percent(ram), Some(ram)),
+        (tr("Disk"), percent(disk), Some(disk)),
+        (tr("Network"), format!("↓{} ↑{}", speed(down), speed(up)), None),
+    ];
+    for (r, (label, val, frac)) in stats_row.into_iter().zip(cards) {
+        ui.p.fill(r, 12.0, c.card);
+        ui.text(label, rect(r.x + 12.0, r.y + 6.0, r.w - 24.0, 16.0), 11.5, 600, c.dim);
+        let col = frac.map_or(c.text, |f| load_color(&c, f));
+        ui.text(&val, rect(r.x + 12.0, r.y + 22.0, r.w - 24.0, 20.0), 13.0, 600, col);
+    }
+    a.cut_top(10.0);
+
+    let mut tools = a.cut_top(36.0);
+    let sort_box = tools.cut_right(160.0);
+    tools.cut_right(8.0);
+    ui.field(tools, Field::FindTasks, tr("Find apps and widgets"), Some(g::SEARCH), 13.0);
+    ui.segments(sort_box, &[("CPU".into(), !st.tasks_by_memory, Act::SortTasks(false)), (tr("Memory").into(), st.tasks_by_memory, Act::SortTasks(true))]);
+    a.cut_top(10.0);
+
+    let mut cols = a.cut_top(22.0).inset(10.0, 0.0);
+    cols.cut_right(32.0);
+    ui.right(tr("Memory"), cols.cut_right(88.0), 11.5, 600, c.dim);
+    ui.right("CPU", cols.cut_right(72.0), 11.5, 600, c.dim);
+    ui.text(tr("Apps"), cols, 11.5, 600, c.dim);
+    a.cut_top(4.0);
+
+    let count = filtered_tasks(st).len();
+    if count == 0 {
+        ui.center(tr("No results"), a, 13.0, 400, c.dim);
+    } else {
+        ui.out.body = Some((a, count as f32 * 44.0));
+    }
+}
+
+pub fn tasks_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    for p in filtered_tasks(st) {
+        let r = a.cut_top(44.0).inset(0.0, 2.0);
+        ui.p.fill(r, 11.0, c.card);
+        let mut row = r.inset(10.0, 0.0);
+        ui.picture(&IconRef::App(p.exe.clone()), row.cut_left(22.0).center(20.0, 20.0));
+        row.cut_left(10.0);
+        let end = row.cut_right(30.0).center(26.0, 26.0);
+        ui.icon_button(end, g::CLOSE, tr("End task"), Act::EndProcess(p.pid));
+        ui.right(&bytes(p.memory), row.cut_right(88.0), 12.5, 500, c.text);
+        ui.right(&share(p.cpu), row.cut_right(72.0), 12.5, 600, load_color(&c, p.cpu));
+        let name = if p.count > 1 { format!("{} ({})", st.app_name(&p.exe), p.count) } else { st.app_name(&p.exe) };
+        ui.text(&name, row, 13.0, 500, c.text);
     }
 }
 

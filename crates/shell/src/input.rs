@@ -1016,6 +1016,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Widget(Island::Apps) => Some(Field::FindApp),
+            What::Tasks => Some(Field::FindTasks),
             What::Clips => Some(Field::Clips),
             _ => None,
         }
@@ -1178,7 +1179,7 @@ impl App {
             VK_Z if ctrl && self.st.field.is_none() && matches!(self.panel(), Some(What::Settings(_))) => return self.design(crate::editor::Command::Undo, self.st.monitor),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::FindApp | Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::FindApp | Field::FindTasks | Field::Search | Field::Filter | Field::Clips) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);

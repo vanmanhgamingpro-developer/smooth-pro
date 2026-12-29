@@ -601,6 +601,7 @@ impl App {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(Island::Memory)) => Some(true),
                     Some(What::Widget(Island::Cpu)) => Some(false),
+                    Some(What::Tasks) => Some(self.st.tasks_by_memory),
                     _ => None,
                 };
                 let _ = self.to.stats.send((top, self.st.cfg.bar.widgets.adapter.clone()));
@@ -783,7 +784,7 @@ impl App {
                     return;
                 }
                 // Clicking anywhere else closes popups, while panels with a Close button stay open until X/Esc.
-                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Settings(_) | What::Update)) {
+                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Settings(_) | What::Update | What::Tasks)) {
                     self.close(false);
                 } else if !on {
                     self.close_menu();
@@ -1893,6 +1894,12 @@ impl App {
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
+                self.later(Tick::Stats, 0);
+            }
+            What::Tasks => {
+                self.st.top.clear();
+                self.st.drafts.remove(&Field::FindTasks);
+                self.set_field(Some(Field::FindTasks));
                 self.later(Tick::Stats, 0);
             }
             What::Settings(page) => {

@@ -141,7 +141,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Spotify", g::PLAY, Act::Url("spotify:".into())),
-        ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
+        ("Task Manager", g::SPEED, Act::Open(What::Tasks)),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands {
@@ -153,6 +153,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let aliases: &[&str] = match &act {
             Act::Open(What::Settings(Page::Bar)) => &[tr("Taskbar"), tr("Taskbar alignment"), tr("Center entire taskbar"), "center taskbar", "căn giữa Taskbar", "canh giữa Taskbar", "bố cục Taskbar"],
             Act::Open(What::Settings(Page::General)) => &[tr("Language"), "Tiếng Việt", "English", "Polski"],
+            Act::Open(What::Tasks) => &["Trình quản lý tác vụ", "Quản lý tác vụ", "taskmgr", "quy trình", "tiến trình", "processes"],
             _ => &[],
         };
         let score = [tr(name), name].into_iter().chain(aliases.iter().copied()).filter_map(|label| search::score(q, label)).max();
