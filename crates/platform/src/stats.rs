@@ -252,6 +252,15 @@ pub struct NpuInfo {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct GpuInfo {
+    pub name: String,
+    pub dedicated_vram: u64,
+    pub shared_mem: u64,
+    pub driver_version: String,
+    pub driver_date: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SystemInfo {
     pub cpu_name: String,
     pub cpu_mhz: u32,
@@ -263,10 +272,10 @@ pub struct SystemInfo {
     pub l2_bytes: u64,
     pub l3_bytes: u64,
     pub npus: Vec<NpuInfo>,
-    pub gpus: Vec<String>,
+    pub gpus: Vec<GpuInfo>,
     pub net_desc: String,
     pub ipv4: String,
-    pub ipv6: String,
+    pub link_speed_bps: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -357,10 +366,11 @@ fn scan_npus() -> Vec<NpuInfo> {
     npus
 }
 
-fn net_ips() -> (String, String, String) {
+fn net_ips() -> (String, String, u64) {
     use std::net::Ipv4Addr;
     let mut desc = String::new();
     let mut v4 = String::new();
+    let mut link_bps = 0u64;
     let mut idx = 0u32;
     if unsafe { GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut idx) } == 0 {
         let mut table = std::ptr::null_mut();
@@ -368,6 +378,7 @@ fn net_ips() -> (String, String, String) {
             let rows = unsafe { std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) };
             if let Some(r) = rows.iter().find(|r| r.InterfaceIndex == idx) {
                 desc = crate::util::text(&r.Description);
+                link_bps = r.TransmitLinkSpeed;
             }
             unsafe { FreeMibTable(table.cast()) };
         }
@@ -384,7 +395,7 @@ fn net_ips() -> (String, String, String) {
             }
         }
     }
-    (desc, v4, String::new())
+    (desc, v4, link_bps)
 }
 
 /// Physical disk model name via IOCTL_STORAGE_QUERY_PROPERTY.
@@ -426,45 +437,65 @@ pub fn disk_model(letter: char) -> String {
     }
 }
 
+fn scan_gpus() -> Vec<GpuInfo> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let drv_base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let mut drivers: Vec<(String, String, String)> = Vec::new();
+    for sub in crate::util::reg_keys(HKEY_LOCAL_MACHINE, drv_base) {
+        let path = format!("{drv_base}\\{sub}");
+        if let Some(desc) = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDesc").filter(|s| !s.trim().is_empty()) {
+            let ver = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverVersion").unwrap_or_default();
+            let date = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDate").unwrap_or_default();
+            drivers.push((desc.trim().to_string(), ver, date));
+        }
+    }
+    let mut gpus: Vec<GpuInfo> = Vec::new();
+    if let Ok(factory) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
+        let mut i = 0u32;
+        while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
+            i += 1;
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let name = crate::util::text(&desc.Description);
+            let lower = name.to_ascii_lowercase();
+            let is_virtual = lower.contains("microsoft basic")
+                || lower.contains("virtual")
+                || lower.contains("parsec")
+                || lower.contains("usb mobile monitor")
+                || lower.contains("idd")
+                || lower.contains("mirage")
+                || lower.contains("indirect");
+            if name.is_empty() || is_virtual || gpus.iter().any(|g| g.name == name) {
+                continue;
+            }
+            let (driver_version, driver_date) =
+                drivers.iter().find(|(d, _, _)| d.eq_ignore_ascii_case(&name) || lower.contains(&d.to_ascii_lowercase())).map(|(_, v, dt)| (v.clone(), dt.clone())).unwrap_or_default();
+            gpus.push(GpuInfo { name, dedicated_vram: desc.DedicatedVideoMemory as u64, shared_mem: desc.SharedSystemMemory as u64, driver_version, driver_date });
+        }
+    }
+    let is_discrete = |s: &str| {
+        let l = s.to_ascii_lowercase();
+        l.contains("nvidia") || l.contains("geforce") || l.contains("rtx") || l.contains("gtx") || l.contains("quadro") || l.contains("radeon rx") || l.contains("intel(r) arc")
+    };
+    gpus.sort_by_key(|g| is_discrete(&g.name));
+    gpus
+}
+
 /// Hardware CPU, Cache, NPU, GPU (integrated first, discrete last), and Network info from Windows.
 pub fn system_info() -> SystemInfo {
-    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     let cpu_name = crate::util::reg_text(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default().trim().to_string();
     let cpu_mhz = crate::util::reg_u32(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz").unwrap_or(0);
     let (sockets, cores, l1_bytes, l2_bytes, l3_bytes) = cpu_topology();
     let logical_cpus = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(cores);
-    let virtualization = unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool();
+    let virtualization = unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool() || unsafe { IsProcessorFeaturePresent(PF_SECOND_LEVEL_ADDRESS_TRANSLATION) }.as_bool();
     let npus = scan_npus();
-    let mut gpus = Vec::new();
-    let mut i = 0u32;
-    loop {
-        let mut dev = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        if !unsafe { EnumDisplayDevicesW(None, i, &mut dev, 0) }.as_bool() {
-            break;
-        }
-        let name = crate::util::text(&dev.DeviceString);
-        let lower = name.to_ascii_lowercase();
-        let is_virtual = lower.contains("microsoft basic")
-            || lower.contains("virtual")
-            || lower.contains("parsec")
-            || lower.contains("usb mobile monitor")
-            || lower.contains("idd")
-            || lower.contains("mirage")
-            || lower.contains("indirect");
-        if !name.is_empty() && !is_virtual && !gpus.contains(&name) {
-            gpus.push(name);
-        }
-        i += 1;
-    }
-    // Integrated GPU first (GPU 0), discrete GPU last (GPU 1)
-    let is_discrete = |s: &str| {
-        let l = s.to_ascii_lowercase();
-        l.contains("nvidia") || l.contains("geforce") || l.contains("rtx") || l.contains("gtx") || l.contains("quadro") || l.contains("radeon rx") || l.contains("intel(r) arc")
-    };
-    gpus.sort_by_key(|g| is_discrete(g));
-    let (net_desc, ipv4, ipv6) = net_ips();
-    SystemInfo { cpu_name, cpu_mhz, sockets, cores, logical_cpus, virtualization, l1_bytes, l2_bytes, l3_bytes, npus, gpus, net_desc, ipv4, ipv6 }
+    let gpus = scan_gpus();
+    let (net_desc, ipv4, link_speed_bps) = net_ips();
+    SystemInfo { cpu_name, cpu_mhz, sockets, cores, logical_cpus, virtualization, l1_bytes, l2_bytes, l3_bytes, npus, gpus, net_desc, ipv4, link_speed_bps }
 }
 
 /// System uptime in seconds.

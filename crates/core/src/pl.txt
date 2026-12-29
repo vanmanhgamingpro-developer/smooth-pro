@@ -1000,3 +1000,7 @@ IPv4 address = Adres IPv4
 IPv6 address = Adres IPv6
 Driver version = Wersja sterownika
 Driver date = Data sterownika
+Dedicated GPU memory = Dedykowana pamięć GPU
+Shared GPU memory = Współdzielona pamięć GPU
+Total GPU memory = Całkowita pamięć GPU
+Link speed = Szybkość łącza

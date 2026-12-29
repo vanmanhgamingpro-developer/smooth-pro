@@ -1009,3 +1009,7 @@ IPv4 address = Địa chỉ IPv4
 IPv6 address = Địa chỉ IPv6
 Driver version = Phiên bản trình điều khiển
 Driver date = Ngày của trình điều khiển
+Dedicated GPU memory = Bộ nhớ GPU chuyên dụng
+Shared GPU memory = Bộ nhớ GPU dùng chung
+Total GPU memory = Tổng bộ nhớ GPU
+Link speed = Tốc độ liên kết
