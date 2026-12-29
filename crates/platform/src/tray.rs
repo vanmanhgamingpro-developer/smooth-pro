@@ -154,8 +154,16 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
                 o.tip = r.tip.clone();
             }
             if r.flags & NIF_ICON.0 != 0 {
-                if let Some(p) = image(r.hicon) {
+                let pic = image(r.hicon).filter(|p| p.bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0));
+                if let Some(p) = pic {
                     if o.image.as_deref() != Some(&p) {
+                        o.image = Some(p.into());
+                    }
+                }
+            }
+            if o.image.is_none() && r.hwnd != 0 {
+                if let Some(exe) = crate::util::process_path(crate::wins::pid(hwnd(r.hwnd))) {
+                    if let Some(p) = crate::apps::icon(&exe, 32) {
                         o.image = Some(p.into());
                     }
                 }
@@ -176,6 +184,7 @@ struct Host {
     scan: Option<std::sync::mpsc::Receiver<Result<native::Snapshot>>>,
     last_scan: Option<std::time::Instant>,
     last_request: Option<std::time::Instant>,
+    startup_asked: bool,
     post: Post<Event>,
 }
 impl Host {
@@ -285,11 +294,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ok
             }
             REFRESH => {
+                let mut ask = false;
+                if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h) {
+                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
                 HOST.with_borrow_mut(|host| {
                     if let Some(host) = host {
                         host.refresh(h);
+                        if host.last_request.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                            host.last_request = Some(std::time::Instant::now());
+                            ask = true;
+                        }
                     }
                 });
+                if ask {
+                    request_icons();
+                }
                 LRESULT(0)
             }
             SNAPSHOT => {
@@ -334,7 +354,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     if taskbar.is_some() && host.last_scan.is_none_or(|t| t.elapsed().as_secs() >= 60) {
                         host.refresh(h);
                     }
-                    if (restarted || raised) && host.last_request.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                    let first_tick = !std::mem::replace(&mut host.startup_asked, true);
+                    if (restarted || raised || first_tick) && host.last_request.is_none_or(|t| t.elapsed().as_secs() >= 2) {
                         host.last_request = Some(std::time::Instant::now());
                         ask_again = true;
                     }
@@ -375,7 +396,16 @@ pub fn start(post: Post<Event>) {
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
         let taskbar = explorer();
-        HOST.set(Some(Host { explorer: taskbar, icons: vec![], native: native::Snapshot::default(), scan: None, last_scan: None, last_request: Some(std::time::Instant::now()), post }));
+        HOST.set(Some(Host {
+            explorer: taskbar,
+            icons: vec![],
+            native: native::Snapshot::default(),
+            scan: None,
+            last_scan: None,
+            last_request: Some(std::time::Instant::now()),
+            startup_asked: false,
+            post,
+        }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
