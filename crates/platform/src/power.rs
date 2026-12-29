@@ -41,20 +41,36 @@ pub enum Mode {
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const BETTER: GUID = GUID::from_u128(0x3af9b8d9_7c97_431d_ad78_34a8bfea439f);
 const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
+const BALANCED_SCHEME: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
 
 fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
     unsafe { GetProcAddress(LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?, name) }
+}
+fn active_scheme() -> Option<GUID> {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
+            let g = *p;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            return Some(g);
+        }
+    }
+    None
 }
 /// The slider in Windows' power settings. `None` when the current plan has no modes.
 pub fn mode() -> Option<Mode> {
     unsafe {
         let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
         let mut g = GUID::zeroed();
-        (f(&mut g) == 0).then_some(match g {
-            EFFICIENCY => Mode::Efficiency,
-            BEST | BETTER => Mode::Performance,
-            _ => Mode::Balanced,
-        })
+        if f(&mut g) != 0 {
+            return None;
+        }
+        match g {
+            EFFICIENCY => Some(Mode::Efficiency),
+            BEST | BETTER => Some(Mode::Performance),
+            _ if g == GUID::zeroed() && active_scheme().is_some_and(|s| s != BALANCED_SCHEME) => None,
+            _ => Some(Mode::Balanced),
+        }
     }
 }
 pub fn set_mode(m: Mode) -> bool {
