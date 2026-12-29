@@ -30,6 +30,9 @@ pub struct Stats {
     /// Bytes per second.
     pub down: f64,
     pub up: f64,
+    pub perf: PerfCounters,
+    /// Per physical GPU: (name, dedicated_used_bytes, shared_used_bytes).
+    pub gpu_vram: Vec<(String, u64, u64)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
@@ -89,7 +92,9 @@ impl Sampler {
         }
         let mut disks = disks();
         self.activity(&mut disks);
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up }
+        let perf = perf_counters(m.ullTotalPhys);
+        let gpu_vram = gpu_vram_usage();
+        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up, perf, gpu_vram }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -273,6 +278,7 @@ pub struct SystemInfo {
     pub l3_bytes: u64,
     pub npus: Vec<NpuInfo>,
     pub gpus: Vec<GpuInfo>,
+    pub disk_models: std::collections::HashMap<char, String>,
     pub net_desc: String,
     pub ipv4: String,
     pub link_speed_bps: u64,
@@ -484,7 +490,39 @@ fn scan_gpus() -> Vec<GpuInfo> {
     gpus
 }
 
-/// Hardware CPU, Cache, NPU, GPU (integrated first, discrete last), and Network info from Windows.
+fn gpu_vram_usage() -> Vec<(String, u64, u64)> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+    };
+    let mut out = Vec::new();
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
+    let mut i = 0u32;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+            continue;
+        }
+        let name = crate::util::text(&desc.Description);
+        if name.is_empty() || out.iter().any(|(n, _, _): &(String, u64, u64)| n == &name) {
+            continue;
+        }
+        let (mut local_used, mut shared_used) = (0u64, 0u64);
+        if let Ok(a3) = adapter.cast::<IDXGIAdapter3>() {
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            if unsafe { a3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.is_ok() {
+                local_used = info.CurrentUsage;
+            }
+            if unsafe { a3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut info) }.is_ok() {
+                shared_used = info.CurrentUsage;
+            }
+        }
+        out.push((name, local_used, shared_used));
+    }
+    out
+}
+
+/// Hardware CPU, Cache, NPU, GPU (integrated first, discrete last), Disk models, and Network info from Windows.
 pub fn system_info() -> SystemInfo {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     let cpu_name = crate::util::reg_text(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default().trim().to_string();
@@ -494,8 +532,15 @@ pub fn system_info() -> SystemInfo {
     let virtualization = unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool() || unsafe { IsProcessorFeaturePresent(PF_SECOND_LEVEL_ADDRESS_TRANSLATION) }.as_bool();
     let npus = scan_npus();
     let gpus = scan_gpus();
+    let mut disk_models = std::collections::HashMap::new();
+    for d in disks() {
+        let m = disk_model(d.letter);
+        if !m.is_empty() {
+            disk_models.insert(d.letter, m);
+        }
+    }
     let (net_desc, ipv4, link_speed_bps) = net_ips();
-    SystemInfo { cpu_name, cpu_mhz, sockets, cores, logical_cpus, virtualization, l1_bytes, l2_bytes, l3_bytes, npus, gpus, net_desc, ipv4, link_speed_bps }
+    SystemInfo { cpu_name, cpu_mhz, sockets, cores, logical_cpus, virtualization, l1_bytes, l2_bytes, l3_bytes, npus, gpus, disk_models, net_desc, ipv4, link_speed_bps }
 }
 
 /// System uptime in seconds.

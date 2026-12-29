@@ -448,7 +448,10 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     }
     let gpu_base = npu_base + st.sys_info.npus.len() as u8;
     for (gi, gpu) in st.sys_info.gpus.iter().enumerate() {
-        items.push((gpu_base + gi as u8, format!("GPU {gi}"), gpu.name.clone(), None));
+        let used = st.stats.gpu_vram.iter().find(|(n, _, _)| n == &gpu.name).map_or(0, |(_, d, _)| *d);
+        let sub = if gpu.dedicated_vram > 0 { format!("{} · {} / {}", gpu.name, bytes(used), bytes(gpu.dedicated_vram)) } else { gpu.name.clone() };
+        let frac = if gpu.dedicated_vram > 0 { Some((used as f32 / gpu.dedicated_vram as f32).clamp(0.0, 1.0)) } else { None };
+        items.push((gpu_base + gi as u8, format!("GPU {gi}"), sub, frac));
     }
     let max_idx = gpu_base + st.sys_info.gpus.len() as u8;
 
@@ -471,7 +474,7 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     // Right chart + full Windows 11 detail stats pane
     ui.card(a);
     let mut inner = a.inset(18.0, 16.0);
-    let perf = smooth_platform::stats::perf_counters(st.stats.mem_total);
+    let perf = &st.stats.perf;
     if active_perf == 0 {
         let cpu_sub = if st.sys_info.cpu_name.is_empty() { percent(st.stats.cpu) } else { st.sys_info.cpu_name.clone() };
         title(ui, &mut inner, "CPU", &cpu_sub);
@@ -530,13 +533,14 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     } else if active_perf < net_idx {
         let di = (active_perf - 2) as usize;
         if let Some(d) = st.stats.disks.get(di) {
-            let model = smooth_platform::stats::disk_model(d.letter);
-            let sub = if model.is_empty() { d.label.clone() } else { model };
-            title(ui, &mut inner, &format!("{} {di} ({}:)", tr("Disk"), d.letter), &sub);
+            let sub = st.sys_info.disk_models.get(&d.letter).filter(|s| !s.is_empty()).unwrap_or(&d.label);
+            title(ui, &mut inner, &format!("{} {di} ({}:)", tr("Disk"), d.letter), sub);
             let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
             let chart_h = (inner.h - 178.0).max(160.0);
-            let mut h = vec![0.0_f32; 59];
-            h.push(d.busy.clamp(0.0, 1.0));
+            let mut h: Vec<f32> = st.disk_hist.get(di).map(|q| q.iter().copied().collect()).unwrap_or_default();
+            while h.len() < 60 {
+                h.insert(0, 0.0);
+            }
             perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, d.busy));
             inner.cut_top(10.0);
             let row = inner.cut_top(54.0).inset(0.0, 4.0);
@@ -610,13 +614,19 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         if let Some(gpu) = st.sys_info.gpus.get(gi) {
             title(ui, &mut inner, &format!("GPU {gi}"), &gpu.name);
             let chart_h = (inner.h - 112.0).max(180.0);
-            perf_chart_box(ui, inner.cut_top(chart_h), &vec![0.0; 60], c.accent);
+            let mut h: Vec<f32> = st.gpu_hist.get(gi).map(|q| q.iter().copied().collect()).unwrap_or_default();
+            while h.len() < 60 {
+                h.insert(0, 0.0);
+            }
+            let (ded_used, shared_used) = st.stats.gpu_vram.iter().find(|(n, _, _)| n == &gpu.name).map_or((0, 0), |(_, d, s)| (*d, *s));
+            let cap = gpu.dedicated_vram.max(gpu.shared_mem).max(1);
+            perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, (ded_used as f32 / cap as f32).clamp(0.0, 1.0)));
             inner.cut_top(14.0);
             let r1 = inner.cut_top(42.0).columns(3, 10.0);
             let total_gpu = gpu.dedicated_vram.saturating_add(gpu.shared_mem);
-            perf_stat(ui, r1[0], tr("Dedicated GPU memory"), &bytes(gpu.dedicated_vram));
-            perf_stat(ui, r1[1], tr("Shared GPU memory"), &bytes(gpu.shared_mem));
-            perf_stat(ui, r1[2], tr("Total GPU memory"), &bytes(total_gpu));
+            perf_stat(ui, r1[0], tr("Dedicated GPU memory"), &format!("{} / {}", bytes(ded_used), bytes(gpu.dedicated_vram)));
+            perf_stat(ui, r1[1], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
+            perf_stat(ui, r1[2], tr("Total GPU memory"), &format!("{} / {}", bytes(ded_used + shared_used), bytes(total_gpu)));
             inner.cut_top(8.0);
             let r2 = inner.cut_top(42.0).columns(3, 10.0);
             perf_stat(ui, r2[0], tr("Driver version"), if gpu.driver_version.is_empty() { "—" } else { &gpu.driver_version });

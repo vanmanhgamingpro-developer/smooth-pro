@@ -500,7 +500,9 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = matches!(self.panel(), Some(What::Settings(Page::Widgets)))
+        let tasks_open = matches!(self.panel(), Some(What::Tasks));
+        let stats = tasks_open
+            || matches!(self.panel(), Some(What::Settings(Page::Widgets)))
             || widget.is_some_and(|i| measured(&i))
             || bar && self.screens.iter().any(|s| Island::ALL.iter().any(|i| measured(i) && self.st.shows_on(s.m.id, *i)));
         if stats && !self.waiting(Tick::Stats) {
@@ -509,7 +511,7 @@ impl App {
                 Tick::Stats,
                 if self.st.cpu.len() < 2 {
                     250
-                } else if widget.is_some() {
+                } else if widget.is_some() || tasks_open {
                     1000
                 } else {
                     u64::from(self.st.cfg.bar.widgets.interval) * 1000
@@ -1046,6 +1048,26 @@ impl App {
                 }
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
+                }
+                if st.disk_hist.len() != s.disks.len() {
+                    st.disk_hist.resize_with(s.disks.len(), std::collections::VecDeque::new);
+                }
+                for (i, d) in s.disks.iter().enumerate() {
+                    st.disk_hist[i].push_back(d.busy.clamp(0.0, 1.0));
+                    while st.disk_hist[i].len() > 60 {
+                        st.disk_hist[i].pop_front();
+                    }
+                }
+                if st.gpu_hist.len() != st.sys_info.gpus.len() {
+                    st.gpu_hist.resize_with(st.sys_info.gpus.len(), std::collections::VecDeque::new);
+                }
+                for (i, gpu) in st.sys_info.gpus.iter().enumerate() {
+                    let used = s.gpu_vram.iter().find(|(n, _, _)| n == &gpu.name).map_or(0, |(_, d, _)| *d);
+                    let cap = gpu.dedicated_vram.max(gpu.shared_mem).max(1);
+                    st.gpu_hist[i].push_back((used as f32 / cap as f32).clamp(0.0, 1.0));
+                    while st.gpu_hist[i].len() > 60 {
+                        st.gpu_hist[i].pop_front();
+                    }
                 }
                 st.stats = s;
                 if let Some(t) = top {
