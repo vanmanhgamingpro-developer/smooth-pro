@@ -309,7 +309,14 @@ pub fn tasks_draw(ui: &mut Ui) {
     ui.p.fill(rail, 0.0, c.text.alpha(0.03));
     ui.p.fill(rect(rail.right() - 1.0, rail.y, 1.0, rail.h), 0.0, c.text.alpha(0.08));
     rail.cut_top(8.0);
-    for (idx, glyph, label) in [(0u8, g::APPS, tr("Apps")), (1u8, g::SPEED, tr("Performance")), (2u8, g::BOLT, tr("Startup apps"))] {
+    for (idx, glyph, label) in [
+        (0u8, g::APPS, tr("Apps")),
+        (1u8, g::SPEED, tr("Performance")),
+        (2u8, g::BOLT, tr("Startup apps")),
+        (3u8, g::PERSON, tr("Users")),
+        (4u8, g::LIST, tr("Details")),
+        (5u8, g::PUZZLE, tr("Services")),
+    ] {
         let cell = rail.cut_top(44.0).inset(6.0, 4.0);
         let active = st.tasks_tab == idx;
         if active {
@@ -322,13 +329,28 @@ pub fn tasks_draw(ui: &mut Ui) {
     ui.icon_button(bottom_set, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))).tip = Some(tr("Settings").into());
 
     let mut content = area.inset(14.0, 10.0);
-    if st.tasks_tab == 1 {
-        tasks_perf_draw(ui, content);
-        return;
-    }
-    if st.tasks_tab == 2 {
-        tasks_startup_draw(ui, content);
-        return;
+    match st.tasks_tab {
+        1 => {
+            tasks_perf_draw(ui, content);
+            return;
+        }
+        2 => {
+            tasks_startup_draw(ui, content);
+            return;
+        }
+        3 => {
+            tasks_users_draw(ui, content);
+            return;
+        }
+        4 => {
+            tasks_details_draw(ui, content);
+            return;
+        }
+        5 => {
+            tasks_services_draw(ui, content);
+            return;
+        }
+        _ => {}
     }
 
     // Toolbar: section title + End task button
@@ -453,31 +475,227 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn filtered_startup(st: &State) -> Vec<&smooth_platform::stats::StartupItem> {
+    let q = st.draft(Field::FindTasks).trim().to_ascii_lowercase();
+    st.startup.iter().filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q) || s.command.to_ascii_lowercase().contains(&q)).collect()
+}
+
+fn filtered_details(st: &State) -> Vec<&smooth_platform::stats::Process> {
+    let q = st.draft(Field::FindTasks).trim().to_ascii_lowercase();
+    st.top.iter().filter(|p| q.is_empty() || p.exe.to_ascii_lowercase().contains(&q) || p.pid.to_string().contains(&q)).collect()
+}
+
+fn filtered_services(st: &State) -> Vec<&smooth_platform::stats::Service> {
+    let q = st.draft(Field::FindTasks).trim().to_ascii_lowercase();
+    st.services.iter().filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q) || s.display.to_ascii_lowercase().contains(&q) || (s.pid > 0 && s.pid.to_string().contains(&q))).collect()
+}
+
 fn tasks_startup_draw(ui: &mut Ui, mut a: Rect) {
-    let c = ui.c;
+    let (st, c) = (ui.st, ui.c);
     let mut head = a.cut_top(34.0);
     ui.button(head.cut_right(140.0).center(140.0, 30.0), None, tr("Windows settings"), Kind::Normal, Act::Url("ms-settings:startupapps".into()));
     ui.text(tr("Startup apps"), head, 18.0, 600, c.text);
     a.cut_top(8.0);
-    let entries = smooth_platform::stats::startup_apps();
-    if entries.is_empty() {
+    let mut hdr = a.cut_top(30.0);
+    ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
+    hdr.cut_right(96.0);
+    ui.text(tr("Name"), rect(hdr.x + 10.0, hdr.y + 6.0, hdr.w - 16.0, 18.0), 12.0, 600, c.dim);
+    let count = filtered_startup(st).len();
+    if count == 0 {
         ui.center(tr("No results"), a, 13.0, 400, c.dim);
-        return;
+    } else {
+        ui.out.body = Some((a, count as f32 * 34.0));
     }
-    for name in entries.into_iter().take(12) {
-        let r = a.cut_top(38.0).inset(0.0, 2.0);
-        ui.p.fill(r, 8.0, c.card);
-        ui.text(&name, r.inset(12.0, 0.0), 13.0, 500, c.text);
+}
+
+fn tasks_users_draw(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.text(tr("Users"), a.cut_top(34.0), 18.0, 600, c.text);
+    a.cut_top(8.0);
+    let hdr = a.cut_top(44.0);
+    ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
+    let mut hrow = hdr;
+    let ram_col = hrow.cut_right(108.0);
+    let cpu_col = hrow.cut_right(84.0);
+    let status_col = hrow.cut_right(100.0);
+    let name_col = hrow;
+    let ram_frac = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
+
+    ui.text(tr("Users"), rect(name_col.x + 10.0, name_col.y + 18.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(status_col.x, status_col.y + 4.0, 1.0, status_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.p.fill(rect(cpu_col.x, cpu_col.y + 4.0, 1.0, cpu_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right(&percent(st.stats.cpu), rect(cpu_col.x + 4.0, cpu_col.y + 4.0, cpu_col.w - 12.0, 18.0), 14.0, 600, c.text);
+    ui.right("CPU", rect(cpu_col.x + 4.0, cpu_col.y + 23.0, cpu_col.w - 12.0, 16.0), 11.0, 500, c.dim);
+    ui.p.fill(rect(ram_col.x, ram_col.y + 4.0, 1.0, ram_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right(&percent(ram_frac), rect(ram_col.x + 4.0, ram_col.y + 4.0, ram_col.w - 12.0, 18.0), 14.0, 600, c.text);
+    ui.right(tr("Memory"), rect(ram_col.x + 4.0, ram_col.y + 23.0, ram_col.w - 12.0, 16.0), 11.0, 500, c.dim);
+
+    let r = a.cut_top(42.0);
+    let mut line = r;
+    let ram_cell = line.cut_right(108.0);
+    let cpu_cell = line.cut_right(84.0);
+    let status_cell = line.cut_right(100.0);
+    let mut name_cell = line.inset(10.0, 0.0);
+    ui.p.fill(rect(cpu_cell.x + 1.0, cpu_cell.y + 1.0, cpu_cell.w - 2.0, cpu_cell.h - 2.0), 0.0, heat_bg(&c, st.stats.cpu));
+    ui.p.fill(rect(ram_cell.x + 1.0, ram_cell.y + 1.0, ram_cell.w - 2.0, ram_cell.h - 2.0), 0.0, heat_bg(&c, ram_frac));
+    ui.p.icon(g::PERSON, name_cell.cut_left(20.0).center(16.0, 16.0), 15.0, c.accent);
+    name_cell.cut_left(8.0);
+    let uname = if st.user.is_empty() { "Windows" } else { &st.user };
+    ui.text(uname, name_cell, 13.0, 500, c.text);
+    ui.text(tr("Running"), status_cell.inset(8.0, 0.0), 12.0, 500, c.good);
+    ui.right(&share(st.stats.cpu), rect(cpu_cell.x + 4.0, cpu_cell.y, cpu_cell.w - 12.0, cpu_cell.h), 12.0, 500, c.text);
+    ui.right(&bytes(st.stats.mem_used), rect(ram_cell.x + 4.0, ram_cell.y, ram_cell.w - 12.0, ram_cell.h), 12.0, 500, c.text);
+    ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.0, c.text.alpha(0.06));
+}
+
+fn tasks_details_draw(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = a.cut_top(34.0);
+    if st.tasks_selected != 0 {
+        ui.button(head.cut_right(140.0).center(140.0, 30.0), Some(g::CLOSE), tr("End task"), Kind::Normal, Act::EndProcess(st.tasks_selected));
+    }
+    ui.text(tr("Details"), head, 18.0, 600, c.text);
+    a.cut_top(8.0);
+
+    let hdr = a.cut_top(34.0);
+    ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
+    let mut hrow = hdr;
+    hrow.cut_right(34.0);
+    let ram_col = hrow.cut_right(96.0);
+    let cpu_col = hrow.cut_right(72.0);
+    let pid_col = hrow.cut_right(72.0);
+    let status_col = hrow.cut_right(94.0);
+    let name_col = hrow;
+
+    ui.text(tr("Name"), rect(name_col.x + 10.0, name_col.y + 8.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(status_col.x, status_col.y + 4.0, 1.0, status_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.p.fill(rect(pid_col.x, pid_col.y + 4.0, 1.0, pid_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right("PID", rect(pid_col.x + 4.0, pid_col.y + 8.0, pid_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(cpu_col.x, cpu_col.y + 4.0, 1.0, cpu_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.spot(cpu_col, "CPU", 4.0, Act::SortTasks(false));
+    ui.right("CPU", rect(cpu_col.x + 4.0, cpu_col.y + 8.0, cpu_col.w - 12.0, 18.0), 12.0, 600, if !st.tasks_by_memory { c.accent } else { c.dim });
+    ui.p.fill(rect(ram_col.x, ram_col.y + 4.0, 1.0, ram_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.spot(ram_col, tr("Memory"), 4.0, Act::SortTasks(true));
+    ui.right(tr("Memory"), rect(ram_col.x + 4.0, ram_col.y + 8.0, ram_col.w - 12.0, 18.0), 12.0, 600, if st.tasks_by_memory { c.accent } else { c.dim });
+
+    let count = filtered_details(st).len();
+    if count == 0 {
+        ui.center(tr("No results"), a, 13.0, 400, c.dim);
+    } else {
+        ui.out.body = Some((a, count as f32 * 34.0));
+    }
+}
+
+fn tasks_services_draw(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = a.cut_top(34.0);
+    ui.button(head.cut_right(112.0).center(112.0, 30.0), None, "services.msc", Kind::Quiet, Act::Url("services.msc".into()));
+    ui.text(tr("Services"), head, 18.0, 600, c.text);
+    a.cut_top(8.0);
+
+    let hdr = a.cut_top(34.0);
+    ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
+    let mut hrow = hdr;
+    let _status_col = hrow.cut_right(104.0);
+    let pid_col = hrow.cut_right(76.0);
+    let name_col = hrow;
+    ui.text(tr("Name"), rect(name_col.x + 10.0, name_col.y + 8.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(pid_col.x, pid_col.y + 4.0, 1.0, pid_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right("PID", rect(pid_col.x + 4.0, pid_col.y + 8.0, pid_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+
+    let count = filtered_services(st).len();
+    if count == 0 {
+        ui.center(tr("No results"), a, 13.0, 400, c.dim);
+    } else {
+        ui.out.body = Some((a, count as f32 * 34.0));
     }
 }
 
 pub fn tasks_body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    if st.tasks_tab != 0 {
-        return;
-    }
     let mut a = ui.p.area();
     let ram_total = st.stats.mem_total.max(1) as f32;
+    match st.tasks_tab {
+        2 => {
+            for item in filtered_startup(st) {
+                let r = a.cut_top(34.0);
+                let mut line = r;
+                let status_col = line.cut_right(96.0);
+                let mut left = line.inset(10.0, 0.0);
+                ui.spot(r, &item.name, 4.0, Act::Url(String::new())).tip = Some(item.command.clone());
+                let name_w = (left.w * 0.42).clamp(140.0, 260.0);
+                ui.text(&item.name, left.cut_left(name_w), 12.5, 500, c.text);
+                ui.text(&item.command, left.inset(6.0, 0.0), 11.5, 400, c.dim);
+                ui.right(
+                    if item.enabled { tr("On") } else { tr("Off") },
+                    rect(status_col.x + 4.0, status_col.y, status_col.w - 12.0, status_col.h),
+                    12.0,
+                    500,
+                    if item.enabled { c.good } else { c.dim },
+                );
+                ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.0, c.text.alpha(0.04));
+            }
+            return;
+        }
+        4 => {
+            for p in filtered_details(st) {
+                let r = a.cut_top(34.0);
+                if st.tasks_selected == p.pid && p.pid != 0 {
+                    ui.p.fill(r, 4.0, c.text.alpha(0.11));
+                }
+                let mut line = r;
+                let end = line.cut_right(34.0).center(24.0, 24.0);
+                let ram_col = line.cut_right(96.0);
+                let cpu_col = line.cut_right(72.0);
+                let pid_col = line.cut_right(72.0);
+                let status_col = line.cut_right(94.0);
+                let name_col = line;
+
+                ui.p.fill(rect(cpu_col.x + 1.0, cpu_col.y + 1.0, cpu_col.w - 2.0, cpu_col.h - 2.0), 0.0, heat_bg(&c, p.cpu));
+                ui.p.fill(rect(ram_col.x + 1.0, ram_col.y + 1.0, ram_col.w - 2.0, ram_col.h - 2.0), 0.0, heat_bg(&c, p.memory as f32 / ram_total * 2.5));
+
+                ui.spot(rect(name_col.x, name_col.y, r.w - 34.0, r.h), &p.exe, 4.0, Act::SelectTask(p.pid));
+                ui.icon_button(end, g::CLOSE, tr("End task"), Act::EndProcess(p.pid));
+
+                ui.text(tr("Running"), status_col.inset(6.0, 0.0), 11.5, 400, c.dim);
+                ui.right(&p.pid.to_string(), rect(pid_col.x + 4.0, pid_col.y, pid_col.w - 12.0, pid_col.h), 12.0, 400, c.dim);
+                ui.right(&share(p.cpu), rect(cpu_col.x + 4.0, cpu_col.y, cpu_col.w - 12.0, cpu_col.h), 12.0, 500, c.text);
+                ui.right(&bytes(p.memory), rect(ram_col.x + 4.0, ram_col.y, ram_col.w - 12.0, ram_col.h), 12.0, 500, c.text);
+
+                let mut nr = name_col.inset(10.0, 0.0);
+                ui.picture(&IconRef::App(p.exe.clone()), nr.cut_left(18.0).center(16.0, 16.0));
+                nr.cut_left(8.0);
+                ui.text(&p.exe, nr, 12.5, 400, c.text);
+                ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.0, c.text.alpha(0.04));
+            }
+            return;
+        }
+        5 => {
+            for s in filtered_services(st) {
+                let r = a.cut_top(34.0);
+                let mut line = r;
+                let status_col = line.cut_right(104.0);
+                let pid_col = line.cut_right(76.0);
+                let mut left = line.inset(10.0, 0.0);
+                let name_w = (left.w * 0.36).clamp(130.0, 220.0);
+                ui.text(&s.name, left.cut_left(name_w), 12.5, 500, c.text);
+                ui.text(&s.display, left.inset(6.0, 0.0), 11.5, 400, c.dim);
+                let pid_str = if s.pid > 0 { s.pid.to_string() } else { String::new() };
+                ui.right(&pid_str, rect(pid_col.x + 4.0, pid_col.y, pid_col.w - 12.0, pid_col.h), 12.0, 400, c.dim);
+                ui.right(
+                    if s.running { tr("Running") } else { tr("Stopped") },
+                    rect(status_col.x + 4.0, status_col.y, status_col.w - 12.0, status_col.h),
+                    12.0,
+                    500,
+                    if s.running { c.good } else { c.dim },
+                );
+                ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.0, c.text.alpha(0.04));
+            }
+            return;
+        }
+        0 => {}
+        _ => return,
+    }
     for row in task_rows(st) {
         let r = a.cut_top(34.0);
         match row {

@@ -472,6 +472,8 @@ pub struct State {
     pub tasks_perf: u8,
     pub tasks_selected: u32,
     pub tasks_offset: (f32, f32),
+    pub startup: Vec<os::stats::StartupItem>,
+    pub services: Vec<os::stats::Service>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -589,6 +591,8 @@ impl State {
             tasks_perf: 0,
             tasks_selected: 0,
             tasks_offset: (0.0, 0.0),
+            startup: vec![],
+            services: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,

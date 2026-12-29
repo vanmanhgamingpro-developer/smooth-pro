@@ -139,7 +139,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
-    pub stats: Sender<(Option<bool>, String)>,
+    pub stats: Sender<(Option<(bool, bool)>, String)>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -599,9 +599,9 @@ impl App {
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
-                    Some(What::Tasks) => Some(self.st.tasks_by_memory),
+                    Some(What::Widget(Island::Memory)) => Some((true, true)),
+                    Some(What::Widget(Island::Cpu)) => Some((false, true)),
+                    Some(What::Tasks) => Some((self.st.tasks_by_memory, self.st.tasks_tab != 4)),
                     _ => None,
                 };
                 let _ = self.to.stats.send((top, self.st.cfg.bar.widgets.adapter.clone()));

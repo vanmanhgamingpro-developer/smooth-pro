@@ -197,9 +197,9 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<(Option<bool>, String)> {
-    let (tx, rx) = channel::<(Option<bool>, String)>();
+/// Measures the computer when asked: `Some((by_memory, grouped))` also lists processes.
+pub fn stats(link: &Link) -> Sender<(Option<(bool, bool)>, String)> {
+    let (tx, rx) = channel::<(Option<(bool, bool)>, String)>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
@@ -210,7 +210,7 @@ pub fn stats(link: &Link) -> Sender<(Option<bool>, String)> {
             let (top, adapter) = top;
             let index = if adapter.is_empty() { 0 } else { os::stats::adapters().into_iter().find(|a| a.1 == adapter).map_or(u32::MAX, |a| a.0) };
             let now = s.sample_on(index);
-            link.send(Msg::Stats(now, top.map(|m| s.top(60, m))));
+            link.send(Msg::Stats(now, top.map(|(m, grouped)| s.processes(if grouped { 80 } else { 140 }, m, grouped))));
         }
     });
     tx

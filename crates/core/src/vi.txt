@@ -753,6 +753,10 @@ Global accent = Màu nhấn chung
 Custom accent = Màu nhấn tùy chọn
 Active app = App đang chọn
 Running = Đang chạy
+Stopped = Đã dừng
+Details = Chi tiết
+Services = Dịch vụ
+Users = Người dùng
 Minimized = Đã thu nhỏ
 Needs attention = Cần chú ý
 Compact midnight = Gọn & xanh đêm
@@ -960,3 +964,5 @@ Speaker = Loa
 Gamepad = Tay cầm
 Phone = Điện thoại
 Bluetooth = Bluetooth
+
+Name = Tên

@@ -744,6 +744,10 @@ Global accent = Wspólny akcent
 Custom accent = Własny akcent
 Active app = Aktywna aplikacja
 Running = Uruchomione
+Stopped = Zatrzymano
+Details = Szczegóły
+Services = Usługi
+Users = Użytkownicy
 Minimized = Zminimalizowane
 Needs attention = Wymaga uwagi
 Compact midnight = Nocny granat
@@ -951,3 +955,5 @@ Speaker = Głośnik
 Gamepad = Kontroler
 Phone = Telefon
 Bluetooth = Bluetooth
+
+Name = Nazwa

@@ -104,8 +104,12 @@ impl Sampler {
         self.drives = seen;
     }
 
-    /// The hungriest programs, processes of one program added together.
+    /// The hungriest programs, processes of one program added together (or ungrouped for Details).
     pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
+        self.processes(n, by_memory, true)
+    }
+
+    pub fn processes(&mut self, n: usize, by_memory: bool, grouped: bool) -> Vec<Process> {
         let mut out: Vec<Process> = vec![];
         let mut seen = std::collections::HashMap::new();
         let (_, total) = cpu_times();
@@ -128,13 +132,17 @@ impl Sampler {
                     let cpu = self.per_process.get(&pid).map_or(0.0, |old| used.saturating_sub(*old) as f32 / dt as f32);
                     seen.insert(pid, used);
                     if !exe.is_empty() {
-                        match out.iter_mut().find(|o| o.exe == exe) {
-                            Some(o) => {
-                                o.cpu += cpu;
-                                o.memory += c.PrivateUsage as u64;
-                                o.count += 1;
+                        if grouped {
+                            match out.iter_mut().find(|o| o.exe == exe) {
+                                Some(o) => {
+                                    o.cpu += cpu;
+                                    o.memory += c.PrivateUsage as u64;
+                                    o.count += 1;
+                                }
+                                None => out.push(Process { exe, pid, count: 1, cpu, memory: c.PrivateUsage as u64 }),
                             }
-                            None => out.push(Process { exe, pid, count: 1, cpu, memory: c.PrivateUsage as u64 }),
+                        } else {
+                            out.push(Process { exe, pid, count: 1, cpu, memory: c.PrivateUsage as u64 });
                         }
                     }
                 }
@@ -154,29 +162,86 @@ impl Sampler {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartupItem {
+    pub name: String,
+    pub command: String,
+    pub enabled: bool,
+}
+
 /// Windows startup entries configured under HKCU / HKLM Run keys.
-pub fn startup_apps() -> Vec<String> {
+pub fn startup_apps() -> Vec<StartupItem> {
     use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
-    let mut entries = Vec::new();
+    let mut entries: Vec<StartupItem> = Vec::new();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         let mut h = HKEY::default();
         if unsafe { RegOpenKeyExW(root, w!(r"Software\Microsoft\Windows\CurrentVersion\Run"), None, KEY_READ, &mut h) }.is_ok() {
             let mut i = 0u32;
             let (mut name, mut nl) = ([0u16; 128], 128u32);
-            while unsafe { RegEnumValueW(h, i, Some(PWSTR(name.as_mut_ptr())), &mut nl, None, None, None, None) }.is_ok() {
+            let (mut val, mut vl) = ([0u8; 1024], 1024u32);
+            while unsafe { RegEnumValueW(h, i, Some(PWSTR(name.as_mut_ptr())), &mut nl, None, None, Some(val.as_mut_ptr()), Some(&mut vl)) }.is_ok() {
                 let s = String::from_utf16_lossy(&name[..nl as usize]);
-                if !s.is_empty() && !entries.contains(&s) {
-                    entries.push(s);
+                if !s.is_empty() && !entries.iter().any(|e| e.name.eq_ignore_ascii_case(&s)) {
+                    let u16s: Vec<u16> = val[..vl as usize].as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
+                    let cmd = crate::util::text(&u16s);
+                    let disabled = crate::util::reg_bytes(root, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", &s).is_some_and(|b| b.first().is_some_and(|&v| v & 1 != 0));
+                    entries.push(StartupItem { name: s, command: cmd, enabled: !disabled });
                 }
                 i += 1;
                 nl = 128;
+                vl = 1024;
             }
             unsafe {
                 let _ = RegCloseKey(h);
             }
         }
     }
+    entries.sort_by_key(|a| a.name.to_lowercase());
     entries
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    pub name: String,
+    pub display: String,
+    pub pid: u32,
+    pub running: bool,
+}
+
+/// Windows services enumerated via sc.exe without showing a console window.
+pub fn services() -> Vec<Service> {
+    use std::os::windows::process::CommandExt;
+    let Ok(out) = std::process::Command::new("sc.exe").args(["queryex", "type=", "service", "state=", "all"]).creation_flags(CREATE_NO_WINDOW.0).output() else {
+        return vec![];
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut list = Vec::new();
+    let (mut name, mut display, mut running, mut pid) = (String::new(), String::new(), false, 0u32);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("SERVICE_NAME:") {
+            if !name.is_empty() {
+                list.push(Service { name: std::mem::take(&mut name), display: std::mem::take(&mut display), pid, running });
+            }
+            name = v.trim().to_string();
+            display.clear();
+            running = false;
+            pid = 0;
+        } else if let Some(v) = line.strip_prefix("DISPLAY_NAME:") {
+            display = v.trim().to_string();
+        } else if line.starts_with("STATE") {
+            running = line.contains("RUNNING");
+        } else if let Some(v) = line.strip_prefix("PID") {
+            if let Some(num) = v.split(':').nth(1) {
+                pid = num.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    if !name.is_empty() {
+        list.push(Service { name, display, pid, running });
+    }
+    list.sort_by(|a, b| b.running.cmp(&a.running).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    list
 }
 
 pub fn adapters() -> Vec<(u32, String)> {
