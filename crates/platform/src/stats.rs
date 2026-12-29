@@ -245,18 +245,197 @@ pub fn services() -> Vec<Service> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct NpuInfo {
+    pub name: String,
+    pub driver_version: String,
+    pub driver_date: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SystemInfo {
     pub cpu_name: String,
     pub cpu_mhz: u32,
+    pub sockets: u32,
+    pub cores: u32,
+    pub logical_cpus: u32,
+    pub virtualization: bool,
+    pub l1_bytes: u64,
+    pub l2_bytes: u64,
+    pub l3_bytes: u64,
+    pub npus: Vec<NpuInfo>,
     pub gpus: Vec<String>,
+    pub net_desc: String,
+    pub ipv4: String,
+    pub ipv6: String,
 }
 
-/// Hardware CPU name, base MHz, and display adapter names from Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PerfCounters {
+    pub processes: u32,
+    pub threads: u32,
+    pub handles: u32,
+    pub commit_used: u64,
+    pub commit_limit: u64,
+    pub cached: u64,
+    pub paged_pool: u64,
+    pub nonpaged_pool: u64,
+    pub hw_reserved: u64,
+}
+
+/// Live Windows kernel performance counters (Processes, Threads, Handles, Commit, Cache, Pools).
+pub fn perf_counters(mem_total: u64) -> PerfCounters {
+    let mut pi = PERFORMANCE_INFORMATION { cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
+    let mut out = PerfCounters::default();
+    if unsafe { GetPerformanceInfo(&mut pi, pi.cb) }.is_ok() {
+        let page = pi.PageSize as u64;
+        out.processes = pi.ProcessCount;
+        out.threads = pi.ThreadCount;
+        out.handles = pi.HandleCount;
+        out.commit_used = pi.CommitTotal as u64 * page;
+        out.commit_limit = pi.CommitLimit as u64 * page;
+        out.cached = pi.SystemCache as u64 * page;
+        out.paged_pool = pi.KernelPaged as u64 * page;
+        out.nonpaged_pool = pi.KernelNonpaged as u64 * page;
+    }
+    let mut phys_kb = 0u64;
+    if unsafe { GetPhysicallyInstalledSystemMemory(&mut phys_kb) }.is_ok() {
+        out.hw_reserved = (phys_kb * 1024).saturating_sub(mem_total);
+    }
+    out
+}
+
+fn cpu_topology() -> (u32, u32, u64, u64, u64) {
+    let (mut sockets, mut cores, mut l1, mut l2, mut l3) = (0u32, 0u32, 0u64, 0u64, 0u64);
+    let mut len = 0u32;
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationAll, None, &mut len) };
+    if len == 0 {
+        return (1, 1, 0, 0, 0);
+    }
+    let mut buf = vec![0u8; len as usize];
+    if unsafe { GetLogicalProcessorInformationEx(RelationAll, Some(buf.as_mut_ptr().cast()), &mut len) }.is_err() {
+        return (1, 1, 0, 0, 0);
+    }
+    let mut off = 0usize;
+    while off + std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= len as usize {
+        let info = unsafe { &*(buf.as_ptr().add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) };
+        match info.Relationship {
+            r if r == RelationProcessorPackage => sockets += 1,
+            r if r == RelationProcessorCore => cores += 1,
+            r if r == RelationCache => {
+                let c = unsafe { info.Anonymous.Cache };
+                match c.Level {
+                    1 => l1 += c.CacheSize as u64,
+                    2 => l2 += c.CacheSize as u64,
+                    3 => l3 += c.CacheSize as u64,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if info.Size == 0 {
+            break;
+        }
+        off += info.Size as usize;
+    }
+    (sockets.max(1), cores.max(1), l1, l2, l3)
+}
+
+fn scan_npus() -> Vec<NpuInfo> {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let base = r"SYSTEM\CurrentControlSet\Control\Class\{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}";
+    let mut npus = Vec::new();
+    for sub in crate::util::reg_keys(HKEY_LOCAL_MACHINE, base) {
+        let path = format!("{base}\\{sub}");
+        if let Some(name) = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDesc").filter(|s| !s.trim().is_empty()) {
+            npus.push(NpuInfo {
+                name: name.trim().to_string(),
+                driver_version: crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverVersion").unwrap_or_default(),
+                driver_date: crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDate").unwrap_or_default(),
+            });
+        }
+    }
+    npus
+}
+
+fn net_ips() -> (String, String, String) {
+    use std::net::Ipv4Addr;
+    let mut desc = String::new();
+    let mut v4 = String::new();
+    let mut idx = 0u32;
+    if unsafe { GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut idx) } == 0 {
+        let mut table = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) }.is_ok() && !table.is_null() {
+            let rows = unsafe { std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) };
+            if let Some(r) = rows.iter().find(|r| r.InterfaceIndex == idx) {
+                desc = crate::util::text(&r.Description);
+            }
+            unsafe { FreeMibTable(table.cast()) };
+        }
+        let mut sz = 0u32;
+        let _ = unsafe { GetIpAddrTable(None, &mut sz, false) };
+        if sz > 0 {
+            let mut buf = vec![0u8; sz as usize];
+            if unsafe { GetIpAddrTable(Some(buf.as_mut_ptr().cast()), &mut sz, false) } == 0 {
+                let tbl = unsafe { &*(buf.as_ptr() as *const MIB_IPADDRTABLE) };
+                let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+                if let Some(r) = rows.iter().find(|r| r.dwIndex == idx && r.dwAddr != 0) {
+                    v4 = Ipv4Addr::from(u32::from_be(r.dwAddr)).to_string();
+                }
+            }
+        }
+    }
+    (desc, v4, String::new())
+}
+
+/// Physical disk model name via IOCTL_STORAGE_QUERY_PROPERTY.
+pub fn disk_model(letter: char) -> String {
+    let path = HSTRING::from(format!("\\\\.\\{letter}:"));
+    let Ok(h) = (unsafe { CreateFileW(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }) else {
+        return String::new();
+    };
+    let q = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+    let mut out = [0u8; 512];
+    let mut ret = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q as *const _ as _), size_of::<STORAGE_PROPERTY_QUERY>() as u32, Some(out.as_mut_ptr().cast()), out.len() as u32, Some(&mut ret), None)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    if !ok || ret < size_of::<STORAGE_DEVICE_DESCRIPTOR>() as u32 {
+        return String::new();
+    }
+    let d = unsafe { &*(out.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR) };
+    let cstr = |off: u32| -> String {
+        let o = off as usize;
+        if o == 0 || o >= ret as usize {
+            return String::new();
+        }
+        let end = out[o..ret as usize].iter().position(|&b| b == 0).unwrap_or(ret as usize - o);
+        String::from_utf8_lossy(&out[o..o + end]).trim().to_string()
+    };
+    let vendor = cstr(d.VendorIdOffset);
+    let prod = cstr(d.ProductIdOffset);
+    if vendor.is_empty() {
+        prod
+    } else if prod.is_empty() {
+        vendor
+    } else {
+        format!("{vendor} {prod}")
+    }
+}
+
+/// Hardware CPU, Cache, NPU, GPU (integrated first, discrete last), and Network info from Windows.
 pub fn system_info() -> SystemInfo {
     use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     let cpu_name = crate::util::reg_text(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default().trim().to_string();
     let cpu_mhz = crate::util::reg_u32(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz").unwrap_or(0);
+    let (sockets, cores, l1_bytes, l2_bytes, l3_bytes) = cpu_topology();
+    let logical_cpus = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(cores);
+    let virtualization = unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool();
+    let npus = scan_npus();
     let mut gpus = Vec::new();
     let mut i = 0u32;
     loop {
@@ -265,12 +444,27 @@ pub fn system_info() -> SystemInfo {
             break;
         }
         let name = crate::util::text(&dev.DeviceString);
-        if !name.is_empty() && !name.contains("Microsoft Basic") && !gpus.contains(&name) {
+        let lower = name.to_ascii_lowercase();
+        let is_virtual = lower.contains("microsoft basic")
+            || lower.contains("virtual")
+            || lower.contains("parsec")
+            || lower.contains("usb mobile monitor")
+            || lower.contains("idd")
+            || lower.contains("mirage")
+            || lower.contains("indirect");
+        if !name.is_empty() && !is_virtual && !gpus.contains(&name) {
             gpus.push(name);
         }
         i += 1;
     }
-    SystemInfo { cpu_name, cpu_mhz, gpus }
+    // Integrated GPU first (GPU 0), discrete GPU last (GPU 1)
+    let is_discrete = |s: &str| {
+        let l = s.to_ascii_lowercase();
+        l.contains("nvidia") || l.contains("geforce") || l.contains("rtx") || l.contains("gtx") || l.contains("quadro") || l.contains("radeon rx") || l.contains("intel(r) arc")
+    };
+    gpus.sort_by_key(|g| is_discrete(g));
+    let (net_desc, ipv4, ipv6) = net_ips();
+    SystemInfo { cpu_name, cpu_mhz, sockets, cores, logical_cpus, virtualization, l1_bytes, l2_bytes, l3_bytes, npus, gpus, net_desc, ipv4, ipv6 }
 }
 
 /// System uptime in seconds.

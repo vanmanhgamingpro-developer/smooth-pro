@@ -1,7 +1,7 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
 use windows::core::*;
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
 use windows::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
@@ -46,7 +46,12 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
             return Err(E_INVALIDARG.into());
         }
         let host = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
-        let path = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszUrlPath.0, wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0) as usize));
+        let p = u.lpszUrlPath.0.cast_const();
+        let path = if !p.is_null() && p >= wide.as_ptr() && p <= wide.as_ptr_range().end {
+            HSTRING::from_wide(std::slice::from_raw_parts(p, wide.as_ptr_range().end.offset_from(p) as usize))
+        } else {
+            HSTRING::from("/")
+        };
         let agent = HSTRING::from(concat!("Smooth-Pro/", env!("CARGO_PKG_VERSION")));
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
@@ -65,12 +70,26 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         loop {
             let mut n = 0;
             WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
-            if n == 0 || out.len() > limit {
+            if n == 0 {
                 break;
+            }
+            if out.len().saturating_add(n as usize) > limit {
+                return Err(Error::new(E_OUTOFMEMORY, "Response exceeds size limit"));
             }
             out.extend_from_slice(&b[..n as usize]);
             so_far(out.len());
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_plain_http() {
+        let err = get("http://example.com/data.json").unwrap_err();
+        assert_eq!(err.code(), E_INVALIDARG);
     }
 }
