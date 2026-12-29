@@ -1062,9 +1062,8 @@ impl App {
                     st.gpu_hist.resize_with(st.sys_info.gpus.len(), std::collections::VecDeque::new);
                 }
                 for (i, gpu) in st.sys_info.gpus.iter().enumerate() {
-                    let used = s.gpu_vram.iter().find(|(n, _, _)| n == &gpu.name).map_or(0, |(_, d, _)| *d);
-                    let cap = gpu.dedicated_vram.max(gpu.shared_mem).max(1);
-                    st.gpu_hist[i].push_back((used as f32 / cap as f32).clamp(0.0, 1.0));
+                    let util = s.gpus.iter().find(|g| g.name == gpu.name).map_or(0.0, |g| g.util);
+                    st.gpu_hist[i].push_back(util.clamp(0.0, 1.0));
                     while st.gpu_hist[i].len() > 60 {
                         st.gpu_hist[i].pop_front();
                     }

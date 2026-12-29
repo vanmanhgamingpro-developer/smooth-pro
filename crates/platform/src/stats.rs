@@ -21,6 +21,16 @@ pub struct Disk {
     pub busy: f32,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
+pub struct GpuLive {
+    pub name: String,
+    /// Overall GPU utilization 0.0..1.0 across active engines.
+    pub util: f32,
+    pub temp_c: Option<u32>,
+    pub dedicated_used: u64,
+    pub shared_used: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
@@ -31,8 +41,7 @@ pub struct Stats {
     pub down: f64,
     pub up: f64,
     pub perf: PerfCounters,
-    /// Per physical GPU: (name, dedicated_used_bytes, shared_used_bytes).
-    pub gpu_vram: Vec<(String, u64, u64)>,
+    pub gpus: Vec<GpuLive>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
@@ -51,6 +60,7 @@ pub struct Sampler {
     drives: std::collections::HashMap<u32, (i64, i64)>,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
+    gpu_nodes: std::collections::HashMap<String, (Vec<u64>, Instant)>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -93,8 +103,8 @@ impl Sampler {
         let mut disks = disks();
         self.activity(&mut disks);
         let perf = perf_counters(m.ullTotalPhys);
-        let gpu_vram = gpu_vram_usage();
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up, perf, gpu_vram }
+        let gpus = sample_gpus(&mut self.gpu_nodes);
+        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up, perf, gpus }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -490,13 +500,56 @@ fn scan_gpus() -> Vec<GpuInfo> {
     gpus
 }
 
-fn gpu_vram_usage() -> Vec<(String, u64, u64)> {
-    use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-    };
+#[repr(C)]
+struct D3dkmtQueryStatistics {
+    kind: u32,
+    adapter_luid: LUID,
+    h_process: *mut core::ffi::c_void,
+    result: [u8; 776],
+    input: [u32; 4],
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn D3DKMTQueryStatistics(stats: *mut D3dkmtQueryStatistics) -> i32;
+}
+
+fn nvml_temp() -> Option<u32> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    type InitFn = unsafe extern "C" fn() -> i32;
+    type HandleFn = unsafe extern "C" fn(u32, *mut *mut core::ffi::c_void) -> i32;
+    type TempFn = unsafe extern "C" fn(*mut core::ffi::c_void, u32, *mut u32) -> i32;
+    static NVML: OnceLock<Option<(HandleFn, TempFn)>> = OnceLock::new();
+    let fns = NVML
+        .get_or_init(|| unsafe {
+            let lib = LoadLibraryW(w!("nvml.dll")).ok()?;
+            let init: InitFn = std::mem::transmute(GetProcAddress(lib, s!("nvmlInit_v2"))?);
+            if init() != 0 {
+                return None;
+            }
+            let handle: HandleFn = std::mem::transmute(GetProcAddress(lib, s!("nvmlDeviceGetHandleByIndex_v2"))?);
+            let temp: TempFn = std::mem::transmute(GetProcAddress(lib, s!("nvmlDeviceGetTemperature"))?);
+            Some((handle, temp))
+        })
+        .as_ref()?;
+    let mut dev = std::ptr::null_mut();
+    let mut t = 0u32;
+    unsafe {
+        if (fns.0)(0, &mut dev) == 0 && (fns.1)(dev, 0, &mut t) == 0 {
+            Some(t)
+        } else {
+            None
+        }
+    }
+}
+
+fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>) -> Vec<GpuLive> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
     let mut out = Vec::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
     let mut i = 0u32;
+    let nv_temp = nvml_temp();
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
         i += 1;
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
@@ -504,20 +557,49 @@ fn gpu_vram_usage() -> Vec<(String, u64, u64)> {
             continue;
         }
         let name = crate::util::text(&desc.Description);
-        if name.is_empty() || out.iter().any(|(n, _, _): &(String, u64, u64)| n == &name) {
+        if name.is_empty() || out.iter().any(|g: &GpuLive| g.name == name) {
             continue;
         }
-        let (mut local_used, mut shared_used) = (0u64, 0u64);
-        if let Ok(a3) = adapter.cast::<IDXGIAdapter3>() {
-            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-            if unsafe { a3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.is_ok() {
-                local_used = info.CurrentUsage;
-            }
-            if unsafe { a3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut info) }.is_ok() {
-                shared_used = info.CurrentUsage;
+        let mut qs = D3dkmtQueryStatistics { kind: 0, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [0; 4] };
+        let mut node_count = 0u32;
+        let mut seg_count = 0u32;
+        if unsafe { D3DKMTQueryStatistics(&mut qs) } == 0 {
+            node_count = u32::from_le_bytes(qs.result[0..4].try_into().unwrap_or([0; 4])).min(64);
+            seg_count = u32::from_le_bytes(qs.result[4..8].try_into().unwrap_or([0; 4])).min(64);
+        }
+        let (mut dedicated_used, mut shared_used) = (0u64, 0u64);
+        for seg in 0..seg_count {
+            let mut sq = D3dkmtQueryStatistics { kind: 3, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [seg, 0, 0, 0] };
+            if unsafe { D3DKMTQueryStatistics(&mut sq) } == 0 {
+                let committed = u64::from_le_bytes(sq.result[8..16].try_into().unwrap_or([0; 8]));
+                let aperture = u32::from_le_bytes(sq.result[40..44].try_into().unwrap_or([0; 4]));
+                if aperture == 0 {
+                    dedicated_used = dedicated_used.saturating_add(committed);
+                } else {
+                    shared_used = shared_used.saturating_add(committed);
+                }
             }
         }
-        out.push((name, local_used, shared_used));
+        let mut running_times = Vec::with_capacity(node_count as usize);
+        for node in 0..node_count {
+            let mut nq = D3dkmtQueryStatistics { kind: 5, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [node, 0, 0, 0] };
+            let rt = if unsafe { D3DKMTQueryStatistics(&mut nq) } == 0 { i64::from_le_bytes(nq.result[0..8].try_into().unwrap_or([0; 8])).max(0) as u64 } else { 0 };
+            running_times.push(rt);
+        }
+        let now = Instant::now();
+        let mut util = 0.0_f32;
+        if let Some((old, was)) = prev.get(&name) {
+            let dt_100ns = now.duration_since(*was).as_secs_f64() * 10_000_000.0;
+            if dt_100ns > 1.0 {
+                for (n_now, n_old) in running_times.iter().zip(old.iter()) {
+                    let frac = (n_now.saturating_sub(*n_old) as f64 / dt_100ns) as f32;
+                    util = util.max(frac.clamp(0.0, 1.0));
+                }
+            }
+        }
+        prev.insert(name.clone(), (running_times, now));
+        let temp_c = if name.to_ascii_lowercase().contains("nvidia") { nv_temp } else { None };
+        out.push(GpuLive { name, util, temp_c, dedicated_used, shared_used });
     }
     out
 }

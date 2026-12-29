@@ -448,10 +448,13 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     }
     let gpu_base = npu_base + st.sys_info.npus.len() as u8;
     for (gi, gpu) in st.sys_info.gpus.iter().enumerate() {
-        let used = st.stats.gpu_vram.iter().find(|(n, _, _)| n == &gpu.name).map_or(0, |(_, d, _)| *d);
-        let sub = if gpu.dedicated_vram > 0 { format!("{} · {} / {}", gpu.name, bytes(used), bytes(gpu.dedicated_vram)) } else { gpu.name.clone() };
-        let frac = if gpu.dedicated_vram > 0 { Some((used as f32 / gpu.dedicated_vram as f32).clamp(0.0, 1.0)) } else { None };
-        items.push((gpu_base + gi as u8, format!("GPU {gi}"), sub, frac));
+        let live = st.stats.gpus.iter().find(|g| g.name == gpu.name);
+        let util = live.map_or(0.0, |g| g.util);
+        let sub = match live.and_then(|g| g.temp_c) {
+            Some(t) => format!("{} · {} ({t} °C)", gpu.name, percent(util)),
+            None => format!("{} · {}", gpu.name, percent(util)),
+        };
+        items.push((gpu_base + gi as u8, format!("GPU {gi}"), sub, Some(util)));
     }
     let max_idx = gpu_base + st.sys_info.gpus.len() as u8;
 
@@ -613,25 +616,32 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         let gi = (active_perf - gpu_base) as usize;
         if let Some(gpu) = st.sys_info.gpus.get(gi) {
             title(ui, &mut inner, &format!("GPU {gi}"), &gpu.name);
-            let chart_h = (inner.h - 112.0).max(180.0);
+            let chart_h = (inner.h - 158.0).max(160.0);
             let mut h: Vec<f32> = st.gpu_hist.get(gi).map(|q| q.iter().copied().collect()).unwrap_or_default();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            let (ded_used, shared_used) = st.stats.gpu_vram.iter().find(|(n, _, _)| n == &gpu.name).map_or((0, 0), |(_, d, s)| (*d, *s));
-            let cap = gpu.dedicated_vram.max(gpu.shared_mem).max(1);
-            perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, (ded_used as f32 / cap as f32).clamp(0.0, 1.0)));
-            inner.cut_top(14.0);
+            let live = st.stats.gpus.iter().find(|g| g.name == gpu.name);
+            let util = live.map_or(0.0, |g| g.util);
+            let ded_used = live.map_or(0, |g| g.dedicated_used);
+            let shared_used = live.map_or(0, |g| g.shared_used);
+            let temp_str = live.and_then(|g| g.temp_c).map_or_else(|| "—".into(), |t| format!("{t} °C"));
+            perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, util));
+            inner.cut_top(12.0);
             let r1 = inner.cut_top(42.0).columns(3, 10.0);
             let total_gpu = gpu.dedicated_vram.saturating_add(gpu.shared_mem);
-            perf_stat(ui, r1[0], tr("Dedicated GPU memory"), &format!("{} / {}", bytes(ded_used), bytes(gpu.dedicated_vram)));
-            perf_stat(ui, r1[1], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
-            perf_stat(ui, r1[2], tr("Total GPU memory"), &format!("{} / {}", bytes(ded_used + shared_used), bytes(total_gpu)));
+            perf_stat(ui, r1[0], tr("Utilization"), &percent(util));
+            perf_stat(ui, r1[1], tr("Dedicated GPU memory"), &format!("{} / {}", bytes(ded_used), bytes(gpu.dedicated_vram)));
+            perf_stat(ui, r1[2], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
             inner.cut_top(8.0);
             let r2 = inner.cut_top(42.0).columns(3, 10.0);
-            perf_stat(ui, r2[0], tr("Driver version"), if gpu.driver_version.is_empty() { "—" } else { &gpu.driver_version });
-            perf_stat(ui, r2[1], tr("Driver date"), if gpu.driver_date.is_empty() { "—" } else { &gpu.driver_date });
-            perf_stat(ui, r2[2], "DirectX", "12 (FL 12.1)");
+            perf_stat(ui, r2[0], tr("Total GPU memory"), &format!("{} / {}", bytes(ded_used + shared_used), bytes(total_gpu)));
+            perf_stat(ui, r2[1], tr("Temperature"), &temp_str);
+            perf_stat(ui, r2[2], "DirectX", "12 (FL 12.2)");
+            inner.cut_top(8.0);
+            let r3 = inner.cut_top(42.0).columns(2, 10.0);
+            perf_stat(ui, r3[0], tr("Driver version"), if gpu.driver_version.is_empty() { "—" } else { &gpu.driver_version });
+            perf_stat(ui, r3[1], tr("Driver date"), if gpu.driver_date.is_empty() { "—" } else { &gpu.driver_date });
         }
     }
 }

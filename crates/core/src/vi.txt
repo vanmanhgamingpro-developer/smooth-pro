@@ -1013,3 +1013,4 @@ Dedicated GPU memory = Bộ nhớ GPU chuyên dụng
 Shared GPU memory = Bộ nhớ GPU dùng chung
 Total GPU memory = Tổng bộ nhớ GPU
 Link speed = Tốc độ liên kết
+Temperature = Nhiệt độ GPU

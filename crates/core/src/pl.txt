@@ -1004,3 +1004,4 @@ Dedicated GPU memory = Dedykowana pamięć GPU
 Shared GPU memory = Współdzielona pamięć GPU
 Total GPU memory = Całkowita pamięć GPU
 Link speed = Szybkość łącza
+Temperature = Temperatura
