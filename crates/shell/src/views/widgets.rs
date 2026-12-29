@@ -441,10 +441,11 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     }
     let net_idx = 2 + st.stats.disks.len() as u8;
     let net_title = if st.net.name.is_empty() { tr("Network") } else { &st.net.name };
-    items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), None));
+    let net_frac = (((down + up) as f32) / (125.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0);
+    items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), Some(net_frac)));
     let npu_base = net_idx + 1;
     for (ni, npu) in st.sys_info.npus.iter().enumerate() {
-        items.push((npu_base + ni as u8, format!("NPU {ni}"), npu.name.clone(), None));
+        items.push((npu_base + ni as u8, format!("NPU {ni}"), npu.name.clone(), Some(0.0)));
     }
     let gpu_base = npu_base + st.sys_info.npus.len() as u8;
     for (gi, gpu) in st.sys_info.gpus.iter().enumerate() {
@@ -616,32 +617,79 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         let gi = (active_perf - gpu_base) as usize;
         if let Some(gpu) = st.sys_info.gpus.get(gi) {
             title(ui, &mut inner, &format!("GPU {gi}"), &gpu.name);
-            let chart_h = (inner.h - 158.0).max(160.0);
-            let mut h: Vec<f32> = st.gpu_hist.get(gi).map(|q| q.iter().copied().collect()).unwrap_or_default();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
-            }
             let live = st.stats.gpus.iter().find(|g| g.name == gpu.name);
             let util = live.map_or(0.0, |g| g.util);
+            let eng_3d = live.map_or(0.0, |g| g.eng_3d);
+            let eng_copy = live.map_or(0.0, |g| g.eng_copy);
+            let eng_decode = live.map_or(0.0, |g| g.eng_decode);
+            let eng_encode = live.map_or(0.0, |g| g.eng_encode);
+            let eng_vproc = live.map_or(0.0, |g| g.eng_vproc);
             let ded_used = live.map_or(0, |g| g.dedicated_used);
             let shared_used = live.map_or(0, |g| g.shared_used);
+            let is_discrete = gpu.dedicated_vram >= 256 * 1024 * 1024;
+            let gh = st.gpu_hist.get(gi);
+            let hist_vec = |sel: fn(&GpuHist) -> &std::collections::VecDeque<f32>| -> Vec<f32> {
+                let mut v: Vec<f32> = gh.map(|g| sel(g).iter().copied().collect()).unwrap_or_default();
+                while v.len() < 60 {
+                    v.insert(0, 0.0);
+                }
+                v
+            };
+
+            let mini_chart = |ui: &mut Ui, mut r: Rect, label: &str, right_txt: &str, hist: &[f32], val: f32| {
+                let mut head = r.cut_top(18.0);
+                ui.right(right_txt, head.cut_right(70.0), 11.5, 500, c.dim);
+                ui.text(label, head, 11.5, 500, c.dim);
+                perf_chart_box(ui, r, hist, load_color(&c, val));
+            };
+
+            // 2x2 engine graphs: 3D, Copy, Video Encode / Video Processing, Video Decode
+            let row1 = inner.cut_top(108.0).columns(2, 10.0);
+            mini_chart(ui, row1[0], "3D", &percent(eng_3d), &hist_vec(|g| &g.eng_3d), eng_3d);
+            mini_chart(ui, row1[1], "Copy", &percent(eng_copy), &hist_vec(|g| &g.eng_copy), eng_copy);
+            inner.cut_top(8.0);
+            let row2 = inner.cut_top(108.0).columns(2, 10.0);
+            if is_discrete {
+                mini_chart(ui, row2[0], "Video Encode", &percent(eng_encode), &hist_vec(|g| &g.eng_encode), eng_encode);
+                mini_chart(ui, row2[1], "Video Decode", &percent(eng_decode), &hist_vec(|g| &g.eng_decode), eng_decode);
+            } else {
+                mini_chart(ui, row2[0], "Video Decode", &percent(eng_decode), &hist_vec(|g| &g.eng_decode), eng_decode);
+                mini_chart(ui, row2[1], "Video Processing", &percent(eng_vproc), &hist_vec(|g| &g.eng_vproc), eng_vproc);
+            }
+
+            // Dedicated (if discrete) + Shared GPU memory graphs
+            if is_discrete {
+                inner.cut_top(8.0);
+                let ded_f = (ded_used as f32 / gpu.dedicated_vram.max(1) as f32).clamp(0.0, 1.0);
+                mini_chart(ui, inner.cut_top(66.0), tr("Dedicated GPU memory"), &bytes(gpu.dedicated_vram), &hist_vec(|g| &g.ded_mem), ded_f);
+            }
+            inner.cut_top(8.0);
+            let sh_f = (shared_used as f32 / gpu.shared_mem.max(1) as f32).clamp(0.0, 1.0);
+            mini_chart(ui, inner.cut_top(if is_discrete { 66.0 } else { 96.0 }), tr("Shared GPU memory"), &bytes(gpu.shared_mem), &hist_vec(|g| &g.shared_mem), sh_f);
+
+            // Bottom details matching Windows 11 Task Manager
+            inner.cut_top(10.0);
+            let total_gpu = if is_discrete { gpu.dedicated_vram.saturating_add(gpu.shared_mem) } else { gpu.shared_mem };
+            let total_used = if is_discrete { ded_used.saturating_add(shared_used) } else { shared_used };
             let temp_str = live.and_then(|g| g.temp_c).map_or_else(|| "—".into(), |t| format!("{t} °C"));
-            perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, util));
-            inner.cut_top(12.0);
-            let r1 = inner.cut_top(42.0).columns(3, 10.0);
-            let total_gpu = gpu.dedicated_vram.saturating_add(gpu.shared_mem);
+            let r1 = inner.cut_top(40.0).columns(4, 10.0);
             perf_stat(ui, r1[0], tr("Utilization"), &percent(util));
-            perf_stat(ui, r1[1], tr("Dedicated GPU memory"), &format!("{} / {}", bytes(ded_used), bytes(gpu.dedicated_vram)));
-            perf_stat(ui, r1[2], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
-            inner.cut_top(8.0);
-            let r2 = inner.cut_top(42.0).columns(3, 10.0);
-            perf_stat(ui, r2[0], tr("Total GPU memory"), &format!("{} / {}", bytes(ded_used + shared_used), bytes(total_gpu)));
-            perf_stat(ui, r2[1], tr("Temperature"), &temp_str);
-            perf_stat(ui, r2[2], "DirectX", "12 (FL 12.2)");
-            inner.cut_top(8.0);
-            let r3 = inner.cut_top(42.0).columns(2, 10.0);
-            perf_stat(ui, r3[0], tr("Driver version"), if gpu.driver_version.is_empty() { "—" } else { &gpu.driver_version });
-            perf_stat(ui, r3[1], tr("Driver date"), if gpu.driver_date.is_empty() { "—" } else { &gpu.driver_date });
+            if is_discrete {
+                perf_stat(ui, r1[1], tr("Dedicated GPU memory"), &format!("{} / {}", bytes(ded_used), bytes(gpu.dedicated_vram)));
+            } else {
+                perf_stat(ui, r1[1], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
+            }
+            perf_stat(ui, r1[2], tr("Driver version"), if gpu.driver_version.is_empty() { "—" } else { &gpu.driver_version });
+            perf_stat(ui, r1[3], tr("Driver date"), if gpu.driver_date.is_empty() { "—" } else { &gpu.driver_date });
+
+            inner.cut_top(6.0);
+            let r2 = inner.cut_top(40.0).columns(4, 10.0);
+            perf_stat(ui, r2[0], tr("GPU memory"), &format!("{} / {}", bytes(total_used), bytes(total_gpu)));
+            if is_discrete {
+                perf_stat(ui, r2[1], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
+                perf_stat(ui, r2[2], tr("Temperature"), &temp_str);
+            }
+            perf_stat(ui, r2[3], tr("DirectX version"), "12 (FL 12.2)");
         }
     }
 }
@@ -864,6 +912,19 @@ fn tasks_services_draw(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn startup_exe(cmd: &str) -> String {
+    let s = cmd.trim();
+    let raw = if let Some(rest) = s.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else if let Some(i) = s.to_ascii_lowercase().find(".exe") {
+        &s[..i + 4]
+    } else {
+        s.split_whitespace().next().unwrap_or("")
+    };
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    raw.replace("%windir%", &windir).replace("%SystemRoot%", &windir)
+}
+
 pub fn tasks_body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
@@ -900,7 +961,13 @@ pub fn tasks_body(ui: &mut Ui) {
                 let mut left = line.inset(10.0, 0.0);
                 ui.spot(r, &item.name, 4.0, Act::SelectStartup(item.name.clone())).tip = Some(item.command.clone());
                 let name_w = (left.w * 0.42).clamp(140.0, 260.0);
-                ui.text(&item.name, left.cut_left(name_w), 12.5, 500, c.text);
+                let mut nr = left.cut_left(name_w);
+                let exe = startup_exe(&item.command);
+                if !exe.is_empty() {
+                    ui.picture(&IconRef::App(exe), nr.cut_left(18.0).center(16.0, 16.0));
+                    nr.cut_left(8.0);
+                }
+                ui.text(&item.name, nr, 12.5, 500, c.text);
                 ui.text(&item.command, left.inset(6.0, 0.0), 11.5, 400, c.dim);
                 ui.right(
                     if item.enabled { tr("On") } else { tr("Off") },

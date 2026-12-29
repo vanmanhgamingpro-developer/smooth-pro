@@ -1059,14 +1059,26 @@ impl App {
                     }
                 }
                 if st.gpu_hist.len() != st.sys_info.gpus.len() {
-                    st.gpu_hist.resize_with(st.sys_info.gpus.len(), std::collections::VecDeque::new);
+                    st.gpu_hist.resize_with(st.sys_info.gpus.len(), Default::default);
                 }
                 for (i, gpu) in st.sys_info.gpus.iter().enumerate() {
-                    let util = s.gpus.iter().find(|g| g.name == gpu.name).map_or(0.0, |g| g.util);
-                    st.gpu_hist[i].push_back(util.clamp(0.0, 1.0));
-                    while st.gpu_hist[i].len() > 60 {
-                        st.gpu_hist[i].pop_front();
-                    }
+                    let live = s.gpus.iter().find(|g| g.name == gpu.name);
+                    let push = |q: &mut std::collections::VecDeque<f32>, v: f32| {
+                        q.push_back(v.clamp(0.0, 1.0));
+                        while q.len() > 60 {
+                            q.pop_front();
+                        }
+                    };
+                    let gh = &mut st.gpu_hist[i];
+                    push(&mut gh.eng_3d, live.map_or(0.0, |g| g.eng_3d));
+                    push(&mut gh.eng_copy, live.map_or(0.0, |g| g.eng_copy));
+                    push(&mut gh.eng_decode, live.map_or(0.0, |g| g.eng_decode));
+                    push(&mut gh.eng_encode, live.map_or(0.0, |g| g.eng_encode));
+                    push(&mut gh.eng_vproc, live.map_or(0.0, |g| g.eng_vproc));
+                    let ded_f = if gpu.dedicated_vram > 0 { live.map_or(0, |g| g.dedicated_used) as f32 / gpu.dedicated_vram as f32 } else { 0.0 };
+                    let sh_f = if gpu.shared_mem > 0 { live.map_or(0, |g| g.shared_used) as f32 / gpu.shared_mem as f32 } else { 0.0 };
+                    push(&mut gh.ded_mem, ded_f);
+                    push(&mut gh.shared_mem, sh_f);
                 }
                 st.stats = s;
                 if let Some(t) = top {

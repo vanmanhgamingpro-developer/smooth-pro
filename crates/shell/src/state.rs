@@ -401,6 +401,17 @@ pub struct Shot {
     pub away: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct GpuHist {
+    pub eng_3d: VecDeque<f32>,
+    pub eng_copy: VecDeque<f32>,
+    pub eng_decode: VecDeque<f32>,
+    pub eng_encode: VecDeque<f32>,
+    pub eng_vproc: VecDeque<f32>,
+    pub ded_mem: VecDeque<f32>,
+    pub shared_mem: VecDeque<f32>,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -472,7 +483,7 @@ pub struct State {
     pub adapters: Vec<(u32, String)>,
     pub traffic: VecDeque<(f32, f32)>,
     pub disk_hist: Vec<VecDeque<f32>>,
-    pub gpu_hist: Vec<VecDeque<f32>>,
+    pub gpu_hist: Vec<GpuHist>,
     pub top: Vec<os::stats::Process>,
     pub tasks_by_memory: bool,
     pub tasks_tab: u8,

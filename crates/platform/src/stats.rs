@@ -25,6 +25,11 @@ pub struct GpuLive {
     pub name: String,
     /// Overall GPU utilization 0.0..1.0 across active engines.
     pub util: f32,
+    pub eng_3d: f32,
+    pub eng_copy: f32,
+    pub eng_decode: f32,
+    pub eng_encode: f32,
+    pub eng_vproc: f32,
     pub temp_c: Option<u32>,
     pub dedicated_used: u64,
     pub shared_used: u64,
@@ -483,7 +488,8 @@ fn scan_gpus() -> Vec<GpuInfo> {
                 || lower.contains("usb mobile monitor")
                 || lower.contains("idd")
                 || lower.contains("mirage")
-                || lower.contains("indirect");
+                || lower.contains("indirect")
+                || lower.contains("mumu");
             if name.is_empty() || is_virtual || gpus.iter().any(|g| g.name == name) {
                 continue;
             }
@@ -544,12 +550,71 @@ fn nvml_temp() -> Option<u32> {
     }
 }
 
+fn gpu_engine_map() -> &'static std::collections::HashMap<u32, std::collections::HashMap<u32, u8>> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    static MAP: OnceLock<std::collections::HashMap<u32, std::collections::HashMap<u32, u8>>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut out: std::collections::HashMap<u32, std::collections::HashMap<u32, u8>> = std::collections::HashMap::new();
+        type ExpandFn = unsafe extern "system" fn(PCWSTR, PCWSTR, PWSTR, *mut u32, u32) -> i32;
+        let Ok(lib) = (unsafe { LoadLibraryW(w!("pdh.dll")) }) else { return out };
+        let Some(addr) = (unsafe { GetProcAddress(lib, s!("PdhExpandWildCardPathW")) }) else { return out };
+        let expand: ExpandFn = unsafe { std::mem::transmute(addr) };
+        let pattern = w!(r"\GPU Engine(*)\Utilization Percentage");
+        let mut sz = 0u32;
+        unsafe { expand(PCWSTR::null(), pattern, PWSTR::null(), &mut sz, 0) };
+        if sz == 0 {
+            return out;
+        }
+        let mut buf = vec![0u16; sz as usize];
+        if unsafe { expand(PCWSTR::null(), pattern, PWSTR(buf.as_mut_ptr()), &mut sz, 0) } != 0 {
+            return out;
+        }
+        let text = String::from_utf16_lossy(&buf[..sz as usize]);
+        for path in text.split('\0') {
+            if let Some(inner) = path.split('(').nth(1).and_then(|s| s.split(')').next()) {
+                let mut luid_low = None;
+                let mut eng_id = None;
+                let mut eng_type = None;
+                let parts: Vec<&str> = inner.split('_').collect();
+                let mut idx = 0;
+                while idx < parts.len() {
+                    if parts[idx] == "luid" && idx + 2 < parts.len() {
+                        luid_low = u32::from_str_radix(parts[idx + 2].trim_start_matches("0x"), 16).ok();
+                        idx += 3;
+                    } else if parts[idx] == "eng" && idx + 1 < parts.len() {
+                        eng_id = parts[idx + 1].parse::<u32>().ok();
+                        idx += 2;
+                    } else if parts[idx] == "engtype" && idx + 1 < parts.len() {
+                        eng_type = match parts[idx + 1] {
+                            "3D" => Some(0u8),
+                            "Copy" => Some(1u8),
+                            "VideoDecode" => Some(2u8),
+                            "VideoEncode" => Some(3u8),
+                            "VideoProcessing" => Some(4u8),
+                            _ => None,
+                        };
+                        idx += 2;
+                    } else {
+                        idx += 1;
+                    }
+                }
+                if let (Some(luid), Some(eid), Some(et)) = (luid_low, eng_id, eng_type) {
+                    out.entry(luid).or_default().insert(eid, et);
+                }
+            }
+        }
+        out
+    })
+}
+
 fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>) -> Vec<GpuLive> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
     let mut out = Vec::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
     let mut i = 0u32;
     let nv_temp = nvml_temp();
+    let eng_map = gpu_engine_map();
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
         i += 1;
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
@@ -587,19 +652,28 @@ fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>
             running_times.push(rt);
         }
         let now = Instant::now();
-        let mut util = 0.0_f32;
+        let (mut eng_3d, mut eng_copy, mut eng_decode, mut eng_encode, mut eng_vproc) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+        let adapter_nodes = eng_map.get(&desc.AdapterLuid.LowPart);
         if let Some((old, was)) = prev.get(&name) {
             let dt_100ns = now.duration_since(*was).as_secs_f64() * 10_000_000.0;
             if dt_100ns > 1.0 {
-                for (n_now, n_old) in running_times.iter().zip(old.iter()) {
-                    let frac = (n_now.saturating_sub(*n_old) as f64 / dt_100ns) as f32;
-                    util = util.max(frac.clamp(0.0, 1.0));
+                for (node_idx, (n_now, n_old)) in running_times.iter().zip(old.iter()).enumerate() {
+                    let frac = ((n_now.saturating_sub(*n_old) as f64 / dt_100ns) as f32).clamp(0.0, 1.0);
+                    match adapter_nodes.and_then(|m| m.get(&(node_idx as u32)).copied()) {
+                        Some(0) => eng_3d = eng_3d.max(frac),
+                        Some(1) => eng_copy = eng_copy.max(frac),
+                        Some(2) => eng_decode = eng_decode.max(frac),
+                        Some(3) => eng_encode = eng_encode.max(frac),
+                        Some(4) => eng_vproc = eng_vproc.max(frac),
+                        _ => eng_3d = eng_3d.max(frac),
+                    }
                 }
             }
         }
+        let util = eng_3d.max(eng_copy).max(eng_decode).max(eng_encode).max(eng_vproc);
         prev.insert(name.clone(), (running_times, now));
         let temp_c = if name.to_ascii_lowercase().contains("nvidia") { nv_temp } else { None };
-        out.push(GpuLive { name, util, temp_c, dedicated_used, shared_used });
+        out.push(GpuLive { name, util, eng_3d, eng_copy, eng_decode, eng_encode, eng_vproc, temp_c, dedicated_used, shared_used });
     }
     out
 }

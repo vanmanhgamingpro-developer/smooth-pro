@@ -1005,3 +1005,5 @@ Shared GPU memory = Współdzielona pamięć GPU
 Total GPU memory = Całkowita pamięć GPU
 Link speed = Szybkość łącza
 Temperature = Temperatura
+GPU memory = Pamięć GPU
+DirectX version = Wersja programu DirectX
