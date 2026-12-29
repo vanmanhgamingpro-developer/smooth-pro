@@ -933,7 +933,7 @@ impl App {
         }
     }
     /// Another window came to the front.
-    fn refresh_keyboard(&mut self, force: bool) {
+    pub(crate) fn refresh_keyboard(&mut self, force: bool) {
         if !self.st.cfg.tray.language && self.panel() != Some(&What::Keyboard) {
             return;
         }

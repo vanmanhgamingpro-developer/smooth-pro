@@ -18,6 +18,7 @@ pub enum Key {
     Quick,
     Tray,
     Calendar,
+    Keyboard(bool),
     LayoutChanged,
     Search,
     /// Win+V: what was copied.
@@ -199,6 +200,7 @@ impl Machine {
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
                     0x4E if !self.shift => Some(Key::Calendar),
+                    0x20 => Some(Key::Keyboard(self.shift)),
                     // Win+Shift+S is a screenshot and stays with Windows.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
@@ -376,8 +378,8 @@ mod tests {
         }
     }
     #[test]
-    fn tray_shortcuts_open_once_and_leave_the_language_switcher_to_windows() {
-        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar)] {
+    fn tray_shortcuts_open_once_and_win_space_switches_language() {
+        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar), (VK_SPACE, Key::Keyboard(false))] {
             let sequence = [(LWIN, true), (vk.0, true), (vk.0, true), (vk.0, false), (LWIN, false)];
             let v = run(&mut Machine::default(), &ALL, &sequence);
             assert_eq!(v[1].key, Some(key));
@@ -386,8 +388,6 @@ mod tests {
             let disabled = On { win: false, ..ALL };
             assert!(run(&mut Machine::default(), &disabled, &sequence).iter().all(|v| *v == Verdict::default()));
         }
-        let sequence = [(LWIN, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (LWIN, false)];
-        assert!(run(&mut Machine::default(), &ALL, &sequence).iter().all(|v| *v == Verdict::default()));
     }
 
     #[test]

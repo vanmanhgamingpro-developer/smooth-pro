@@ -128,7 +128,14 @@ pub(super) fn bar(f: &mut Flow, st: &State, ctx: Ctx) {
             });
         }
         if let Some(layout) = st.keyboards.selected().filter(|_| item == StatusItem::Language && cfg.language) {
-            f.add(if compact { 34.0 } else { 40.0 }, |ui, r| {
+            let w = if compact {
+                34.0
+            } else if layout.region.len() > 3 {
+                46.0
+            } else {
+                40.0
+            };
+            f.add(w, |ui, r| {
                 let label = format!("{} · {}", layout.language, layout.name);
                 let s = button(ui, r, tr("Keyboard layout"), &label, Act::Toggle(What::Keyboard), Menu::Bar);
                 s.alt = Act::Url("ms-settings:regionlanguage".into());

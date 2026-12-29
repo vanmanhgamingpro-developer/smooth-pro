@@ -1427,6 +1427,22 @@ impl App {
             Key::Clips => toggle(self, What::Clips),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Calendar => toggle(self, What::Calendar),
+            Key::Keyboard(back) => {
+                if self.panel() != Some(&What::Keyboard) {
+                    self.open(What::Keyboard, Some(self.here()), None);
+                } else {
+                    self.refresh_keyboard(true);
+                }
+                let n = self.st.keyboards.layouts.len();
+                if n > 1 {
+                    let next = if back { (self.st.keyboards.active + n - 1) % n } else { (self.st.keyboards.active + 1) % n };
+                    let profile = self.st.keyboards.layouts[next].profile;
+                    let _ = smooth_platform::keyboard::select(profile);
+                    self.st.keyboards.active = next;
+                    self.dirty |= topic::KEYBOARD;
+                    self.later(Tick::InputLanguage, 120);
+                }
+            }
             Key::LayoutChanged => self.later(Tick::InputLanguage, 80),
             Key::Tray => {
                 let monitor = self.here();

@@ -36,9 +36,14 @@ fn locale(language: u16, field: u32) -> String {
 fn describe(profile: Profile, name: String) -> Layout {
     let lang = profile.language;
     let code = locale(lang, LOCALE_SISO639LANGNAME2).to_uppercase();
-    let region = locale(lang, LOCALE_SISO3166CTRYNAME);
+    let mut region = locale(lang, LOCALE_SISO3166CTRYNAME);
     let language = locale(lang, LOCALE_SLOCALIZEDDISPLAYNAME);
     let code = if code.is_empty() { format!("{lang:04X}") } else { code };
+    if profile.class != GUID::zeroed() {
+        if let Some(last) = name.split_whitespace().last().filter(|w| w.is_ascii() && w.len() <= 6) {
+            region = last.to_uppercase();
+        }
+    }
     Layout { profile, code, region, language, name }
 }
 
