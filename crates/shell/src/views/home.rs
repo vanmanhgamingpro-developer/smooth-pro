@@ -270,6 +270,10 @@ pub fn body(ui: &mut Ui) {
     let h = row_height(t);
     match t {
         Tab::Stash => {
+            if let [more, clear] = a.cut_top(34.0).center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] {
+                ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
+                ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
+            }
             for i in &st.stash.items {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
@@ -294,9 +298,6 @@ pub fn body(ui: &mut Ui) {
                     ui.text(&sub, rect(r.x, r.y + 24.0, r.w, 16.0), 11.5, 400, c.dim);
                 }
             }
-            let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
-            ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
-            ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
             for (i, t) in st.todos.iter().enumerate() {
@@ -327,6 +328,9 @@ pub(super) fn notifications(ui: &mut Ui, mut a: Rect) {
         return;
     }
     let (st, c) = (ui.st, ui.c);
+    if !st.notes.is_empty() {
+        ui.button(a.cut_top(34.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+    }
     let h = row_height(Tab::Notes);
     for n in &st.notes {
         let mut r = a.cut_top(h);
@@ -341,7 +345,6 @@ pub(super) fn notifications(ui: &mut Ui, mut a: Rect) {
         let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
         ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
     }
-    ui.button(a.cut_top(34.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
 }
 
 pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
