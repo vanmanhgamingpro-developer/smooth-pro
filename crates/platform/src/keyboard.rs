@@ -153,8 +153,10 @@ impl Keyboards {
             layouts.push(layout(raw));
         }
         let lang = handle as u16;
-        let active = if tip.0 != 0 && (handle == 0 || tip.0 == lang) { layouts.iter().position(|l| l.profile.language == tip.0 && l.profile.class == tip.1 && l.profile.id == tip.2) } else { None }
-            .or_else(|| layouts.iter().position(|l| l.profile.handle == handle))
+        let active = layouts
+            .iter()
+            .position(|l| l.profile.handle == handle)
+            .or_else(|| (tip.0 != 0 && (handle == 0 || tip.0 == lang)).then(|| layouts.iter().position(|l| l.profile.language == tip.0 && l.profile.class == tip.1 && l.profile.id == tip.2)).flatten())
             .or_else(|| (lang != 0).then(|| layouts.iter().position(|l| l.profile.language == lang)).flatten())
             .unwrap_or_else(|| {
                 layouts.push(layout(handle));
