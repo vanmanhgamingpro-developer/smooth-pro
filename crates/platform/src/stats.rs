@@ -19,6 +19,9 @@ pub struct Disk {
     pub total: u64,
     /// How much of the time the drive it is on was at work, 0–1.
     pub busy: f32,
+    pub read_bps: f64,
+    pub write_bps: f64,
+    pub resp_ms: f32,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct GpuLive {
@@ -57,12 +60,14 @@ pub struct Process {
     pub memory: u64,
 }
 
+type DriveSnap = (i64, i64, i64, i64, i64, i64, u32);
+
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
     net: Option<(u32, u64, u64, Instant)>,
-    /// Idle time and clock of each drive, by its number.
-    drives: std::collections::HashMap<u32, (i64, i64)>,
+    /// Idle, query, bytes_read, bytes_written, read_time, write_time, ops of each drive, by its number.
+    drives: std::collections::HashMap<u32, DriveSnap>,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
     gpu_nodes: std::collections::HashMap<String, (Vec<u64>, Instant)>,
@@ -117,9 +122,17 @@ impl Sampler {
         let mut seen = std::collections::HashMap::new();
         for d in disks {
             let Some(n) = drive(d.letter) else { continue };
-            let Some(now) = seen.get(&n).copied().or_else(|| drive_times(n)) else { continue };
+            let Some(now) = seen.get(&n).copied().or_else(|| drive_perf(n)) else { continue };
             seen.insert(n, now);
-            d.busy = self.drives.get(&n).map_or(0.0, |was| busy(*was, now));
+            if let Some(was) = self.drives.get(&n) {
+                d.busy = busy((was.0, was.1), (now.0, now.1));
+                let dt_s = ((now.1 - was.1) as f64 / 10_000_000.0).max(0.05);
+                d.read_bps = (now.2.saturating_sub(was.2).max(0) as f64) / dt_s;
+                d.write_bps = (now.3.saturating_sub(was.3).max(0) as f64) / dt_s;
+                let dops = now.6.saturating_sub(was.6);
+                let dt_io = (now.4.saturating_sub(was.4) + now.5.saturating_sub(was.5)).max(0) as f64;
+                d.resp_ms = if dops > 0 { (dt_io / 10_000.0 / dops as f64) as f32 } else { 0.0 };
+            }
         }
         self.drives = seen;
     }
@@ -269,6 +282,7 @@ pub struct NpuInfo {
     pub name: String,
     pub driver_version: String,
     pub driver_date: String,
+    pub location: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -278,6 +292,7 @@ pub struct GpuInfo {
     pub shared_mem: u64,
     pub driver_version: String,
     pub driver_date: String,
+    pub location: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -294,8 +309,13 @@ pub struct SystemInfo {
     pub npus: Vec<NpuInfo>,
     pub gpus: Vec<GpuInfo>,
     pub disk_models: std::collections::HashMap<char, String>,
+    pub mem_speed_mts: u32,
+    pub mem_slots_used: u32,
+    pub mem_slots_total: u32,
     pub net_desc: String,
+    pub net_conn_type: String,
     pub ipv4: String,
+    pub ipv6: String,
     pub link_speed_bps: u64,
 }
 
@@ -370,26 +390,55 @@ fn cpu_topology() -> (u32, u32, u64, u64, u64) {
     (sockets.max(1), cores.max(1), l1, l2, l3)
 }
 
-fn scan_npus() -> Vec<NpuInfo> {
+fn pci_locations() -> std::collections::HashMap<String, String> {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    let base = r"SYSTEM\CurrentControlSet\Control\Class\{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}";
+    let mut map = std::collections::HashMap::new();
+    let pci = r"SYSTEM\CurrentControlSet\Enum\PCI";
+    for dev in crate::util::reg_keys(HKEY_LOCAL_MACHINE, pci) {
+        let dev_path = format!("{pci}\\{dev}");
+        for inst in crate::util::reg_keys(HKEY_LOCAL_MACHINE, &dev_path) {
+            let inst_path = format!("{dev_path}\\{inst}");
+            let Some(drv) = crate::util::reg_text(HKEY_LOCAL_MACHINE, &inst_path, "Driver") else { continue };
+            if !drv.starts_with("{4d36e968") && !drv.starts_with("{f01a9d53") {
+                continue;
+            }
+            if let Some(loc) = crate::util::reg_text(HKEY_LOCAL_MACHINE, &inst_path, "LocationInformation") {
+                if let Some(nums) = loc.rsplit(';').next() {
+                    let parts: Vec<&str> = nums.trim_matches(|c| c == '(' || c == ')').split(',').collect();
+                    if parts.len() == 3 {
+                        map.insert(drv.to_ascii_lowercase(), format!("PCI bus {}, device {}, function {}", parts[0], parts[1], parts[2]));
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn scan_npus(locs: &std::collections::HashMap<String, String>) -> Vec<NpuInfo> {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let guid = "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}";
+    let base = format!(r"SYSTEM\CurrentControlSet\Control\Class\{guid}");
     let mut npus = Vec::new();
-    for sub in crate::util::reg_keys(HKEY_LOCAL_MACHINE, base) {
+    for sub in crate::util::reg_keys(HKEY_LOCAL_MACHINE, &base) {
         let path = format!("{base}\\{sub}");
         if let Some(name) = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDesc").filter(|s| !s.trim().is_empty()) {
+            let key = format!("{guid}\\{sub}").to_ascii_lowercase();
             npus.push(NpuInfo {
                 name: name.trim().to_string(),
                 driver_version: crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverVersion").unwrap_or_default(),
                 driver_date: crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDate").unwrap_or_default(),
+                location: locs.get(&key).cloned().unwrap_or_default(),
             });
         }
     }
     npus
 }
 
-fn net_ips() -> (String, String, u64) {
+fn net_ips() -> (String, String, String, String, u64) {
     use std::net::Ipv4Addr;
     let mut desc = String::new();
+    let mut conn_type = String::from("Ethernet");
     let mut v4 = String::new();
     let mut link_bps = 0u64;
     let mut idx = 0u32;
@@ -399,6 +448,7 @@ fn net_ips() -> (String, String, u64) {
             let rows = unsafe { std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) };
             if let Some(r) = rows.iter().find(|r| r.InterfaceIndex == idx) {
                 desc = crate::util::text(&r.Description);
+                conn_type = if r.Type == 71 { "Wi-Fi".into() } else { "Ethernet".into() };
                 link_bps = r.TransmitLinkSpeed;
             }
             unsafe { FreeMibTable(table.cast()) };
@@ -416,7 +466,46 @@ fn net_ips() -> (String, String, u64) {
             }
         }
     }
-    (desc, v4, link_bps)
+    (desc, conn_type, v4, String::new(), link_bps)
+}
+
+fn smbios_memory() -> (u32, u32, u32) {
+    let prov = FIRMWARE_TABLE_PROVIDER(0x5253_4D42);
+    let mut sz = unsafe { GetSystemFirmwareTable(prov, 0, None) };
+    if sz < 8 {
+        return (0, 0, 0);
+    }
+    let mut buf = vec![0u8; sz as usize];
+    sz = unsafe { GetSystemFirmwareTable(prov, 0, Some(&mut buf)) };
+    if sz < 8 {
+        return (0, 0, 0);
+    }
+    let data = &buf[8..sz as usize];
+    let mut off = 0usize;
+    let (mut speed, mut used, mut total) = (0u32, 0u32, 0u32);
+    while off + 4 <= data.len() {
+        let kind = data[off];
+        let len = data[off + 1] as usize;
+        if len < 4 || off + len > data.len() {
+            break;
+        }
+        if kind == 17 && len >= 23 {
+            total += 1;
+            let size_mb = u16::from_le_bytes([data[off + 12], data[off + 13]]);
+            if size_mb != 0 && size_mb != 0xFFFF {
+                used += 1;
+                let s = u16::from_le_bytes([data[off + 21], data[off + 22]]) as u32;
+                let ext = if len >= 84 { u32::from_le_bytes([data[off + 80], data[off + 81], data[off + 82], data[off + 83]]) } else { 0 };
+                speed = speed.max(if ext > 0 { ext } else { s });
+            }
+        }
+        off += len;
+        while off + 1 < data.len() && !(data[off] == 0 && data[off + 1] == 0) {
+            off += 1;
+        }
+        off += 2;
+    }
+    (speed, used, total)
 }
 
 /// Physical disk model name via IOCTL_STORAGE_QUERY_PROPERTY.
@@ -458,17 +547,19 @@ pub fn disk_model(letter: char) -> String {
     }
 }
 
-fn scan_gpus() -> Vec<GpuInfo> {
+fn scan_gpus(locs: &std::collections::HashMap<String, String>) -> Vec<GpuInfo> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    let drv_base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
-    let mut drivers: Vec<(String, String, String)> = Vec::new();
-    for sub in crate::util::reg_keys(HKEY_LOCAL_MACHINE, drv_base) {
+    let guid = "{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let drv_base = format!(r"SYSTEM\CurrentControlSet\Control\Class\{guid}");
+    let mut drivers: Vec<(String, String, String, String)> = Vec::new();
+    for sub in crate::util::reg_keys(HKEY_LOCAL_MACHINE, &drv_base) {
         let path = format!("{drv_base}\\{sub}");
         if let Some(desc) = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDesc").filter(|s| !s.trim().is_empty()) {
             let ver = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverVersion").unwrap_or_default();
             let date = crate::util::reg_text(HKEY_LOCAL_MACHINE, &path, "DriverDate").unwrap_or_default();
-            drivers.push((desc.trim().to_string(), ver, date));
+            let loc = locs.get(&format!("{guid}\\{sub}").to_ascii_lowercase()).cloned().unwrap_or_default();
+            drivers.push((desc.trim().to_string(), ver, date, loc));
         }
     }
     let mut gpus: Vec<GpuInfo> = Vec::new();
@@ -493,9 +584,12 @@ fn scan_gpus() -> Vec<GpuInfo> {
             if name.is_empty() || is_virtual || gpus.iter().any(|g| g.name == name) {
                 continue;
             }
-            let (driver_version, driver_date) =
-                drivers.iter().find(|(d, _, _)| d.eq_ignore_ascii_case(&name) || lower.contains(&d.to_ascii_lowercase())).map(|(_, v, dt)| (v.clone(), dt.clone())).unwrap_or_default();
-            gpus.push(GpuInfo { name, dedicated_vram: desc.DedicatedVideoMemory as u64, shared_mem: desc.SharedSystemMemory as u64, driver_version, driver_date });
+            let (driver_version, driver_date, location) = drivers
+                .iter()
+                .find(|(d, _, _, _)| d.eq_ignore_ascii_case(&name) || lower.contains(&d.to_ascii_lowercase()))
+                .map(|(_, v, dt, l)| (v.clone(), dt.clone(), l.clone()))
+                .unwrap_or_default();
+            gpus.push(GpuInfo { name, dedicated_vram: desc.DedicatedVideoMemory as u64, shared_mem: desc.SharedSystemMemory as u64, driver_version, driver_date, location });
         }
     }
     let is_discrete = |s: &str| {
@@ -686,8 +780,9 @@ pub fn system_info() -> SystemInfo {
     let (sockets, cores, l1_bytes, l2_bytes, l3_bytes) = cpu_topology();
     let logical_cpus = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(cores);
     let virtualization = unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool() || unsafe { IsProcessorFeaturePresent(PF_SECOND_LEVEL_ADDRESS_TRANSLATION) }.as_bool();
-    let npus = scan_npus();
-    let gpus = scan_gpus();
+    let locs = pci_locations();
+    let npus = scan_npus(&locs);
+    let gpus = scan_gpus(&locs);
     let mut disk_models = std::collections::HashMap::new();
     for d in disks() {
         let m = disk_model(d.letter);
@@ -695,8 +790,30 @@ pub fn system_info() -> SystemInfo {
             disk_models.insert(d.letter, m);
         }
     }
-    let (net_desc, ipv4, link_speed_bps) = net_ips();
-    SystemInfo { cpu_name, cpu_mhz, sockets, cores, logical_cpus, virtualization, l1_bytes, l2_bytes, l3_bytes, npus, gpus, disk_models, net_desc, ipv4, link_speed_bps }
+    let (mem_speed_mts, mem_slots_used, mem_slots_total) = smbios_memory();
+    let (net_desc, net_conn_type, ipv4, ipv6, link_speed_bps) = net_ips();
+    SystemInfo {
+        cpu_name,
+        cpu_mhz,
+        sockets,
+        cores,
+        logical_cpus,
+        virtualization,
+        l1_bytes,
+        l2_bytes,
+        l3_bytes,
+        npus,
+        gpus,
+        disk_models,
+        mem_speed_mts,
+        mem_slots_used,
+        mem_slots_total,
+        net_desc,
+        net_conn_type,
+        ipv4,
+        ipv6,
+        link_speed_bps,
+    }
 }
 
 /// System uptime in seconds.
@@ -795,8 +912,9 @@ fn ask<T: Default>(path: &str, code: u32) -> Option<T> {
 fn drive(letter: char) -> Option<u32> {
     ask::<STORAGE_DEVICE_NUMBER>(&format!(r"\\.\{letter}:"), IOCTL_STORAGE_GET_DEVICE_NUMBER).map(|d| d.DeviceNumber)
 }
-fn drive_times(n: u32) -> Option<(i64, i64)> {
-    ask::<DISK_PERFORMANCE>(&format!(r"\\.\PhysicalDrive{n}"), IOCTL_DISK_PERFORMANCE).map(|p| (p.IdleTime, p.QueryTime))
+fn drive_perf(n: u32) -> Option<(i64, i64, i64, i64, i64, i64, u32)> {
+    ask::<DISK_PERFORMANCE>(&format!(r"\\.\PhysicalDrive{n}"), IOCTL_DISK_PERFORMANCE)
+        .map(|p| (p.IdleTime, p.QueryTime, p.BytesRead, p.BytesWritten, p.ReadTime, p.WriteTime, p.ReadCount + p.WriteCount))
 }
 
 /// The letters of the disks that are built in, or behave like it.
@@ -823,7 +941,7 @@ pub fn disks() -> Vec<Disk> {
             GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None).ok()?;
             let mut b = [0u16; 64];
             let _ = GetVolumeInformationW(&root, Some(&mut b), None, None, None, None);
-            (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0 })
+            (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0, read_bps: 0.0, write_bps: 0.0, resp_ms: 0.0 })
         })
         .collect()
 }

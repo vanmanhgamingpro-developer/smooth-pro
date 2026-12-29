@@ -445,7 +445,7 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), Some(net_frac)));
     let npu_base = net_idx + 1;
     for (ni, npu) in st.sys_info.npus.iter().enumerate() {
-        items.push((npu_base + ni as u8, format!("NPU {ni}"), npu.name.clone(), Some(0.0)));
+        items.push((npu_base + ni as u8, format!("NPU {ni}"), format!("{} · 0%", npu.name), Some(0.0)));
     }
     let gpu_base = npu_base + st.sys_info.npus.len() as u8;
     for (gi, gpu) in st.sys_info.gpus.iter().enumerate() {
@@ -513,57 +513,76 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         perf_stat(ui, r3[1], tr("L2 cache"), &bytes(st.sys_info.l2_bytes));
         perf_stat(ui, r3[2], tr("L3 cache"), &bytes(st.sys_info.l3_bytes));
     } else if active_perf == 1 {
-        title(ui, &mut inner, tr("Memory"), &format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)));
+        let cap_gb = st.stats.mem_total.div_ceil(1 << 30);
+        title(ui, &mut inner, tr("Memory"), &format!("{cap_gb} GB DDR5"));
         let mut h: Vec<f32> = st.ram.iter().copied().collect();
         while h.len() < 60 {
             h.insert(0, 0.0);
         }
-        let chart_h = (inner.h - 112.0).max(180.0);
+        let chart_h = (inner.h - 208.0).max(160.0);
         perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, ram));
-        inner.cut_top(14.0);
+        inner.cut_top(10.0);
+        ui.text(tr("Memory composition"), inner.cut_top(18.0), 11.5, 400, c.dim);
+        let comp_bar = inner.cut_top(26.0);
+        ui.p.fill(comp_bar, 4.0, c.text.alpha(0.05));
+        let total = st.stats.mem_total.max(1) as f32;
+        let used_w = comp_bar.w * (st.stats.mem_used as f32 / total).clamp(0.0, 1.0);
+        let cache_w = (comp_bar.w * (perf.cached as f32 / total)).min((comp_bar.w - used_w).max(0.0));
+        ui.p.fill(rect(comp_bar.x, comp_bar.y, used_w, comp_bar.h), 4.0, c.accent.alpha(0.45));
+        ui.p.fill(rect(comp_bar.x + used_w, comp_bar.y, cache_w, comp_bar.h), 2.0, c.accent.alpha(0.20));
+
+        inner.cut_top(12.0);
         let avail = st.stats.mem_total.saturating_sub(st.stats.mem_used);
         let r1 = inner.cut_top(42.0).columns(4, 10.0);
         perf_stat(ui, r1[0], tr("In use"), &bytes(st.stats.mem_used));
         perf_stat(ui, r1[1], tr("Available"), &bytes(avail));
-        perf_stat(ui, r1[2], tr("Committed"), &format!("{} / {}", bytes(perf.commit_used), bytes(perf.commit_limit)));
-        perf_stat(ui, r1[3], tr("Cached"), &bytes(perf.cached));
+        perf_stat(ui, r1[2], tr("Speed"), &if st.sys_info.mem_speed_mts > 0 { format!("{} MT/s", st.sys_info.mem_speed_mts) } else { "—".into() });
+        perf_stat(ui, r1[3], tr("Slots used"), &if st.sys_info.mem_slots_total > 0 { format!("{} / {}", st.sys_info.mem_slots_used, st.sys_info.mem_slots_total) } else { "—".into() });
 
         inner.cut_top(8.0);
         let r2 = inner.cut_top(42.0).columns(4, 10.0);
-        perf_stat(ui, r2[0], tr("Paged pool"), &bytes(perf.paged_pool));
-        perf_stat(ui, r2[1], tr("Non-paged pool"), &bytes(perf.nonpaged_pool));
-        perf_stat(ui, r2[2], tr("Capacity"), &bytes(st.stats.mem_total));
+        perf_stat(ui, r2[0], tr("Committed"), &format!("{} / {}", bytes(perf.commit_used), bytes(perf.commit_limit)));
+        perf_stat(ui, r2[1], tr("Cached"), &bytes(perf.cached));
+        perf_stat(ui, r2[2], tr("Form factor"), "DIMM");
         perf_stat(ui, r2[3], tr("Hardware reserved"), &bytes(perf.hw_reserved));
+
+        inner.cut_top(8.0);
+        let r3 = inner.cut_top(42.0).columns(2, 10.0);
+        perf_stat(ui, r3[0], tr("Paged pool"), &bytes(perf.paged_pool));
+        perf_stat(ui, r3[1], tr("Non-paged pool"), &bytes(perf.nonpaged_pool));
     } else if active_perf < net_idx {
         let di = (active_perf - 2) as usize;
         if let Some(d) = st.stats.disks.get(di) {
             let sub = st.sys_info.disk_models.get(&d.letter).filter(|s| !s.is_empty()).unwrap_or(&d.label);
             title(ui, &mut inner, &format!("{} {di} ({}:)", tr("Disk"), d.letter), sub);
-            let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
-            let chart_h = (inner.h - 178.0).max(160.0);
             let mut h: Vec<f32> = st.disk_hist.get(di).map(|q| q.iter().copied().collect()).unwrap_or_default();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            perf_chart_box(ui, inner.cut_top(chart_h), &h, load_color(&c, d.busy));
-            inner.cut_top(10.0);
-            let row = inner.cut_top(54.0).inset(0.0, 4.0);
-            ui.p.fill(row, 8.0, c.text.alpha(0.05));
-            let q = row.inset(12.0, 8.0);
-            ui.text(&format!("{} · {} {}", percent(used), bytes(d.free), tr("free")), rect(q.x, q.y, q.w, 18.0), 12.0, 500, c.text);
-            let bar = rect(q.x, q.bottom() - 7.0, q.w, 6.0);
-            ui.p.fill(bar, 3.0, c.track);
-            ui.p.fill(rect(bar.x, bar.y, (bar.w * used).max(6.0), bar.h), 3.0, load_color(&c, used));
-            inner.cut_top(10.0);
-            let r1 = inner.cut_top(42.0).columns(3, 12.0);
-            perf_stat(ui, r1[0], tr("Utilization"), &percent(d.busy));
-            perf_stat(ui, r1[1], tr("Capacity"), &bytes(d.total));
-            perf_stat(ui, r1[2], tr("Formatted"), &bytes(d.total));
+            let top_h = (inner.h - 210.0).max(120.0);
+            ui.text(tr("Active time"), inner.cut_top(18.0), 11.5, 400, c.dim);
+            perf_chart_box(ui, inner.cut_top(top_h), &h, load_color(&c, d.busy));
             inner.cut_top(8.0);
-            let r2 = inner.cut_top(42.0).columns(3, 12.0);
-            perf_stat(ui, r2[0], tr("Available"), &bytes(d.free));
-            perf_stat(ui, r2[1], tr("System disk"), if d.letter == 'C' { tr("Yes") } else { tr("No") });
-            perf_stat(ui, r2[2], tr("Disk"), &d.label);
+            ui.text(tr("Disk transfer rate"), inner.cut_top(18.0), 11.5, 400, c.dim);
+            let io_frac = ((d.read_bps + d.write_bps) / (100.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0) as f32;
+            let mut io_h = vec![0.0_f32; 59];
+            io_h.push(io_frac);
+            perf_chart_box(ui, inner.cut_top(58.0), &io_h, c.good);
+
+            inner.cut_top(12.0);
+            let r1 = inner.cut_top(42.0).columns(4, 10.0);
+            perf_stat(ui, r1[0], tr("Active time"), &percent(d.busy));
+            perf_stat(ui, r1[1], tr("Average response time"), &format!("{:.1} ms", d.resp_ms));
+            perf_stat(ui, r1[2], tr("Capacity"), &bytes(d.total));
+            perf_stat(ui, r1[3], tr("Formatted"), &bytes(d.total));
+
+            inner.cut_top(8.0);
+            let r2 = inner.cut_top(42.0).columns(5, 10.0);
+            perf_stat(ui, r2[0], tr("Read speed"), &speed(d.read_bps));
+            perf_stat(ui, r2[1], tr("Write speed"), &speed(d.write_bps));
+            perf_stat(ui, r2[2], tr("System disk"), if d.letter == 'C' { tr("Yes") } else { tr("No") });
+            perf_stat(ui, r2[3], tr("Page file"), if d.letter == 'C' { tr("Yes") } else { tr("No") });
+            perf_stat(ui, r2[4], tr("Type"), if sub.to_ascii_lowercase().contains("nvme") || sub.to_ascii_lowercase().contains("ssd") { "SSD (NVMe)" } else { "SSD" });
         }
     } else if active_perf == net_idx {
         let net_sub = if !st.sys_info.net_desc.is_empty() {
@@ -574,7 +593,8 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
             &st.net.name
         };
         title(ui, &mut inner, tr("Network"), net_sub);
-        let chart_h = (inner.h - 112.0).max(180.0);
+        ui.text(tr("Throughput"), inner.cut_top(18.0), 11.5, 400, c.dim);
+        let chart_h = (inner.h - 130.0).max(160.0);
         let chart = inner.cut_top(chart_h);
         ui.p.fill(chart, 8.0, c.text.alpha(0.04));
         let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
@@ -585,13 +605,13 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
             }
             ui.p.chart(chart.inset(6.0, 8.0), &h, 2.0, col, k == 0);
         }
-        inner.cut_top(14.0);
+        inner.cut_top(12.0);
         let r1 = inner.cut_top(42.0).columns(3, 10.0);
         perf_stat(ui, r1[0], tr("Send"), &speed(up));
         perf_stat(ui, r1[1], tr("Receive"), &speed(down));
         perf_stat(ui, r1[2], tr("Adapter name"), if st.net.name.is_empty() { "Ethernet" } else { &st.net.name });
         inner.cut_top(8.0);
-        let r2 = inner.cut_top(42.0).columns(2, 10.0);
+        let r2 = inner.cut_top(42.0).columns(3, 10.0);
         let link_str = if st.sys_info.link_speed_bps >= 1_000_000_000 {
             format!("{:.1} Gbps", st.sys_info.link_speed_bps as f64 / 1_000_000_000.0)
         } else if st.sys_info.link_speed_bps >= 1_000_000 {
@@ -599,19 +619,24 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         } else {
             "—".into()
         };
-        perf_stat(ui, r2[0], tr("IPv4 address"), if st.sys_info.ipv4.is_empty() { "—" } else { &st.sys_info.ipv4 });
-        perf_stat(ui, r2[1], tr("Link speed"), &link_str);
+        perf_stat(ui, r2[0], tr("Connection type"), &st.sys_info.net_conn_type);
+        perf_stat(ui, r2[1], tr("IPv4 address"), if st.sys_info.ipv4.is_empty() { "—" } else { &st.sys_info.ipv4 });
+        perf_stat(ui, r2[2], tr("Link speed"), &link_str);
     } else if active_perf < gpu_base {
         let ni = (active_perf - npu_base) as usize;
         if let Some(npu) = st.sys_info.npus.get(ni) {
             title(ui, &mut inner, &format!("NPU {ni}"), &npu.name);
-            let chart_h = (inner.h - 68.0).max(200.0);
+            let chart_h = (inner.h - 112.0).max(180.0);
             perf_chart_box(ui, inner.cut_top(chart_h), &vec![0.0; 60], c.accent);
             inner.cut_top(14.0);
-            let cols = inner.cut_top(44.0).columns(3, 12.0);
-            perf_stat(ui, cols[0], tr("Utilization"), "0%");
-            perf_stat(ui, cols[1], tr("Driver version"), if npu.driver_version.is_empty() { "—" } else { &npu.driver_version });
-            perf_stat(ui, cols[2], tr("Driver date"), if npu.driver_date.is_empty() { "—" } else { &npu.driver_date });
+            let r1 = inner.cut_top(42.0).columns(3, 12.0);
+            perf_stat(ui, r1[0], tr("Utilization"), "0%");
+            perf_stat(ui, r1[1], tr("Driver version"), if npu.driver_version.is_empty() { "—" } else { &npu.driver_version });
+            perf_stat(ui, r1[2], tr("Driver date"), if npu.driver_date.is_empty() { "—" } else { &npu.driver_date });
+            inner.cut_top(8.0);
+            let r2 = inner.cut_top(42.0).columns(2, 12.0);
+            perf_stat(ui, r2[0], tr("DirectX version"), "12 (FL 1.0)");
+            perf_stat(ui, r2[1], tr("Physical location"), if npu.location.is_empty() { "—" } else { &npu.location });
         }
     } else {
         let gi = (active_perf - gpu_base) as usize;
@@ -688,8 +713,18 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
             if is_discrete {
                 perf_stat(ui, r2[1], tr("Shared GPU memory"), &format!("{} / {}", bytes(shared_used), bytes(gpu.shared_mem)));
                 perf_stat(ui, r2[2], tr("Temperature"), &temp_str);
+            } else {
+                perf_stat(ui, r2[1], tr("DirectX version"), "12 (FL 12.2)");
+                perf_stat(ui, r2[2], tr("Physical location"), if gpu.location.is_empty() { "—" } else { &gpu.location });
             }
-            perf_stat(ui, r2[3], tr("DirectX version"), "12 (FL 12.2)");
+            if is_discrete {
+                let ceil_gb = gpu.dedicated_vram.div_ceil(1 << 30) * (1 << 30);
+                let hw_res = ceil_gb.saturating_sub(gpu.dedicated_vram);
+                let loc_or_dx = if gpu.location.is_empty() { tr("DirectX version") } else { tr("Physical location") };
+                let loc_val = if gpu.location.is_empty() { "12 (FL 12.2)" } else { &gpu.location };
+                let _ = hw_res;
+                perf_stat(ui, r2[3], loc_or_dx, loc_val);
+            }
         }
     }
 }
