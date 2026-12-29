@@ -19,6 +19,7 @@ pub enum Key {
     Tray,
     Calendar,
     Keyboard(bool),
+    KeyboardDone,
     LayoutChanged,
     Search,
     /// Win+V: what was copied.
@@ -61,13 +62,14 @@ struct Machine {
     alt: bool,
     shift: bool,
     alt_kept: bool,
+    keyboard: bool,
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, keyboard: false, down: [false; 256], eaten: [false; 256] }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -140,9 +142,12 @@ impl Machine {
                     }
                 } else {
                     self.win = false;
+                    let kb = std::mem::take(&mut self.keyboard);
                     if !self.used && (on.win || self.kept) {
                         out.mask = true;
-                        if !self.kept {
+                        if kb {
+                            out.key = Some(Key::KeyboardDone);
+                        } else if !self.kept {
                             out.key = Some(Key::Win);
                         }
                     }
@@ -207,6 +212,9 @@ impl Machine {
                 };
                 if let Some(k) = k {
                     self.kept = true;
+                    if matches!(k, Key::Keyboard(_)) {
+                        self.keyboard = true;
+                    }
                     return Verdict { swallow: true, mask: false, key: (down && !was).then_some(k) };
                 }
             }
@@ -379,7 +387,7 @@ mod tests {
     }
     #[test]
     fn tray_shortcuts_open_once_and_win_space_switches_language() {
-        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar), (VK_SPACE, Key::Keyboard(false))] {
+        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar)] {
             let sequence = [(LWIN, true), (vk.0, true), (vk.0, true), (vk.0, false), (LWIN, false)];
             let v = run(&mut Machine::default(), &ALL, &sequence);
             assert_eq!(v[1].key, Some(key));
@@ -388,6 +396,10 @@ mod tests {
             let disabled = On { win: false, ..ALL };
             assert!(run(&mut Machine::default(), &disabled, &sequence).iter().all(|v| *v == Verdict::default()));
         }
+        let sequence = [(LWIN, true), (VK_SPACE.0, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &ALL, &sequence);
+        assert_eq!(v[1].key, Some(Key::Keyboard(false)));
+        assert_eq!(v[4].key, Some(Key::KeyboardDone));
     }
 
     #[test]
