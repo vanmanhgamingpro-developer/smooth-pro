@@ -175,6 +175,7 @@ struct Host {
     native: native::Snapshot,
     scan: Option<std::sync::mpsc::Receiver<Result<native::Snapshot>>>,
     last_scan: Option<std::time::Instant>,
+    last_request: Option<std::time::Instant>,
     post: Post<Event>,
 }
 impl Host {
@@ -312,10 +313,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let taskbar = explorer();
                 lend_tasks(h, taskbar);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
+                let mut raised = false;
                 if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h) {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    raised = true;
                 }
                 let mut restarted = false;
+                let mut ask_again = false;
                 let dead = HOST.with_borrow_mut(|host| {
                     let host = host.as_mut()?;
                     restarted = taskbar.is_some() && host.explorer != taskbar;
@@ -330,13 +334,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     if taskbar.is_some() && host.last_scan.is_none_or(|t| t.elapsed().as_secs() >= 60) {
                         host.refresh(h);
                     }
+                    if (restarted || raised) && host.last_request.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                        host.last_request = Some(std::time::Instant::now());
+                        ask_again = true;
+                    }
                     (restarted || n != host.icons.len()).then(|| (host.post.clone(), host.snapshot()))
                 });
                 if let Some((p, i)) = dead {
                     p(Event::Icons(i));
                 }
                 // Explorer can receive the original registrations before our host is back on top.
-                if restarted {
+                if ask_again {
                     request_icons();
                 }
                 LRESULT(0)
@@ -367,7 +375,7 @@ pub fn start(post: Post<Event>) {
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
         let taskbar = explorer();
-        HOST.set(Some(Host { explorer: taskbar, icons: vec![], native: native::Snapshot::default(), scan: None, last_scan: None, post }));
+        HOST.set(Some(Host { explorer: taskbar, icons: vec![], native: native::Snapshot::default(), scan: None, last_scan: None, last_request: Some(std::time::Instant::now()), post }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);

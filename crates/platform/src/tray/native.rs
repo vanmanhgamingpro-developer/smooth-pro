@@ -115,23 +115,39 @@ fn pictures(mut missing: Vec<&Button>) -> Vec<Icon> {
     if missing.is_empty() {
         return icons;
     }
-    for id in util::reg_keys(HKEY_CURRENT_USER, SETTINGS) {
-        let path = format!(r"{SETTINGS}\{id}");
-        let Some(name) = util::reg_text(HKEY_CURRENT_USER, &path, "InitialTooltip") else { continue };
-        let Some(index) = missing.iter().position(|b| b.name == name) else { continue };
-        let Some(data) = util::reg_bytes(HKEY_CURRENT_USER, &path, "IconSnapshot") else { continue };
-        let Ok(picture) = image::decode(&data, 64) else { continue };
-        let button = missing.remove(index);
-        icons.push(Icon {
-            hwnd: util::id(button.window),
-            uid: id.parse::<u64>().unwrap_or_default() as u32,
-            pin_key: format!("shell:{id}"),
-            tip: name,
-            image: Some(picture.into()),
-            ..Default::default()
-        });
-        if missing.is_empty() {
-            break;
+    let keys = util::reg_keys(HKEY_CURRENT_USER, SETTINGS);
+    for exact in [true, false] {
+        for id in &keys {
+            let path = format!(r"{SETTINGS}\{id}");
+            let tip = util::reg_text(HKEY_CURRENT_USER, &path, "InitialTooltip").unwrap_or_default();
+            let exe_stem = util::reg_text(HKEY_CURRENT_USER, &path, "ExecutablePath").map(|p| util::file_stem(&p)).unwrap_or_default();
+            let index = if exact {
+                if tip.is_empty() {
+                    None
+                } else {
+                    missing.iter().position(|b| same_label(&tip, &b.name))
+                }
+            } else if !exe_stem.is_empty() {
+                let stem_lower = exe_stem.to_ascii_lowercase();
+                missing.iter().position(|b| b.name.to_ascii_lowercase().contains(&stem_lower))
+            } else {
+                None
+            };
+            let Some(index) = index else { continue };
+            let Some(data) = util::reg_bytes(HKEY_CURRENT_USER, &path, "IconSnapshot") else { continue };
+            let Ok(picture) = image::decode(&data, 64) else { continue };
+            let button = missing.remove(index);
+            icons.push(Icon {
+                hwnd: util::id(button.window),
+                uid: id.parse::<u64>().unwrap_or_default() as u32,
+                pin_key: format!("shell:{id}"),
+                tip: button.name.clone(),
+                image: Some(picture.into()),
+                ..Default::default()
+            });
+            if missing.is_empty() {
+                return icons;
+            }
         }
     }
     icons
