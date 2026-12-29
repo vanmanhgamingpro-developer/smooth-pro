@@ -218,6 +218,9 @@ fn main(ui: &mut Ui, mut a: Rect, scrolled: bool) {
     let button = volume.cut_right(38.0);
     volume.cut_right(6.0);
     ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
+    let vol_text = if st.sound.muted { tr("Muted").to_owned() } else { percent(st.sound.volume) };
+    let vol_color = if !st.sound.muted && st.sound.volume > 0.88 { c.on_accent } else { c.text };
+    ui.right(&vol_text, volume.inset(14.0, 0.0), 12.0, 600, vol_color);
     a.cut_top(10.0);
 
     let label = tr("Volume mixer");
