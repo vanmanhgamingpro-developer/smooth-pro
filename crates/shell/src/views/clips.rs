@@ -38,18 +38,28 @@ pub fn draw(ui: &mut Ui) {
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
-    let mut foot = a.cut_bottom(20.0);
-    a.cut_bottom(12.0);
+    let mut foot = a.cut_bottom(24.0);
+    a.cut_bottom(10.0);
+    if !st.clips.is_empty() {
+        let label = tr("Clear everything");
+        let cw = ui.p.measure(label, 12.0, 600) + 34.0;
+        ui.button(foot.cut_right(cw).center(cw, 24.0), Some(g::DELETE), label, Kind::Quiet, Act::StashClear);
+        foot.cut_right(8.0);
+    }
     let n = plural(st.clips.len() as u64, "item", "items", ["rzecz", "rzeczy", "rzeczy"]);
     let w = ui.p.measure(&n, 11.5, 400) + 4.0;
-    ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
+    ui.right(&n, foot.cut_right(w).center(w, 20.0), 11.5, 400, c.faint);
     for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+        let kw = ui.p.measure(key, 11.0, 600) + 12.0;
+        let ww = ui.p.measure(what, 11.5, 400) + 18.0;
+        if foot.w < kw + 7.0 + ww {
+            break;
+        }
+        let k = foot.cut_left(kw).center(kw, 20.0);
         ui.p.fill(k, 6.0, c.track);
         ui.center(key, k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
-        let w = ui.p.measure(what, 11.5, 400) + 18.0;
-        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+        ui.text(what, foot.cut_left(ww).center(ww, 20.0), 11.5, 400, c.faint);
     }
 
     if st.clips.is_empty() {
