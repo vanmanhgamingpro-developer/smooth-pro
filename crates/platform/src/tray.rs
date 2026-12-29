@@ -240,6 +240,7 @@ fn request_icons() {
 
 const RAISE: usize = 1;
 const SETTLE: usize = 2;
+const SETTLE_LATE: usize = 3;
 const REFRESH: u32 = WM_APP + 401;
 const SNAPSHOT: u32 = WM_APP + 402;
 
@@ -311,8 +312,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_TIMER => {
-                if w.0 == SETTLE {
-                    let _ = KillTimer(Some(h), SETTLE);
+                if w.0 == SETTLE || w.0 == SETTLE_LATE {
+                    let _ = KillTimer(Some(h), w.0);
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     request_icons();
                     return LRESULT(0);
@@ -392,7 +393,8 @@ pub fn start(post: Post<Event>) {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
-        SetTimer(Some(h), SETTLE, 2500, None);
+        SetTimer(Some(h), SETTLE, 1500, None);
+        SetTimer(Some(h), SETTLE_LATE, 5000, None);
         request_icons();
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
