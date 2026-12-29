@@ -720,11 +720,17 @@ fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>
             continue;
         }
         let mut qs = D3dkmtQueryStatistics { kind: 0, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [0; 4] };
-        let mut node_count = 0u32;
         let mut seg_count = 0u32;
+        let mut node_count = 0u32;
         if unsafe { D3DKMTQueryStatistics(&mut qs) } == 0 {
-            node_count = u32::from_le_bytes(qs.result[0..4].try_into().unwrap_or([0; 4])).min(64);
-            seg_count = u32::from_le_bytes(qs.result[4..8].try_into().unwrap_or([0; 4])).min(64);
+            seg_count = u32::from_le_bytes(qs.result[0..4].try_into().unwrap_or([0; 4])).min(64);
+            node_count = u32::from_le_bytes(qs.result[4..8].try_into().unwrap_or([0; 4])).min(64);
+        }
+        let adapter_nodes = eng_map.get(&desc.AdapterLuid.LowPart);
+        if let Some(m) = adapter_nodes {
+            if let Some(&max_id) = m.keys().max() {
+                node_count = node_count.max(max_id + 1).min(64);
+            }
         }
         let (mut dedicated_used, mut shared_used) = (0u64, 0u64);
         for seg in 0..seg_count {
@@ -747,7 +753,6 @@ fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>
         }
         let now = Instant::now();
         let (mut eng_3d, mut eng_copy, mut eng_decode, mut eng_encode, mut eng_vproc) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
-        let adapter_nodes = eng_map.get(&desc.AdapterLuid.LowPart);
         if let Some((old, was)) = prev.get(&name) {
             let dt_100ns = now.duration_since(*was).as_secs_f64() * 10_000_000.0;
             if dt_100ns > 1.0 {
