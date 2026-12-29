@@ -102,15 +102,28 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         // What there was at the last look, words or not.
         let mut late = 0;
         let mut seen: Option<HashSet<u32>> = None;
+        let mut dismissed: HashSet<u32> = HashSet::new();
         loop {
             // The change event only works for packaged apps, so look every now and then.
             // One look costs well under a millisecond when nothing changed.
             match rx.recv_timeout(Duration::from_millis(1500)) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
+                    dismissed.insert(id);
+                    last.retain(|n| n.id != id);
                 }
                 Ok(Cmd::Clear) => {
                     let _ = l.ClearNotifications();
+                    for n in last.drain(..) {
+                        let _ = l.RemoveNotification(n.id);
+                        dismissed.insert(n.id);
+                    }
+                    if let Some(ids) = &seen {
+                        for &id in ids {
+                            let _ = l.RemoveNotification(id);
+                            dismissed.insert(id);
+                        }
+                    }
                 }
                 Ok(Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
@@ -119,7 +132,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 continue;
             }
             let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join()) else { continue };
-            let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
+            let raw_ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
+            dismissed.retain(|id| raw_ids.contains(id));
+            let ids: Vec<u32> = raw_ids.into_iter().filter(|id| !dismissed.contains(id)).collect();
             // Read the payload even when the IDs are unchanged. Windows updates an existing
             // toast in place, and an ID-only fast path would leave its title or body stale.
             let mut now = match read(&ids, &last) {

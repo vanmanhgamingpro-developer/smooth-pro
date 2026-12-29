@@ -78,11 +78,18 @@ fn layout(handle: isize) -> Layout {
     item
 }
 
+fn active_profile() -> Option<TF_INPUTPROCESSORPROFILE> {
+    let mut p = TF_INPUTPROCESSORPROFILE::default();
+    unsafe { manager().ok()?.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut p).ok()? };
+    Some(p)
+}
+
 #[derive(Default)]
 pub struct Keyboards {
     pub layouts: Vec<Layout>,
     pub active: usize,
     handle: isize,
+    tip: (u16, GUID, GUID),
 }
 impl Keyboards {
     pub fn selected(&self) -> Option<&Layout> {
@@ -92,10 +99,13 @@ impl Keyboards {
     /// Refresh labels only on a layout change, or when the picker opens.
     pub fn refresh(&mut self, window: isize, force: bool) -> bool {
         let handle = current(window);
-        if !force && self.handle == handle && !self.layouts.is_empty() {
+        let ap = active_profile();
+        let tip = ap.filter(|p| p.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR).map(|p| (p.langid, p.clsid, p.guidProfile)).unwrap_or_default();
+        if !force && self.handle == handle && self.tip == tip && !self.layouts.is_empty() {
             return false;
         }
         self.handle = handle;
+        self.tip = tip;
         let mut layouts = profiles().unwrap_or_default();
         let mut handles = vec![HKL::default(); unsafe { GetKeyboardLayoutList(None) }.max(0) as usize];
         let count = unsafe { GetKeyboardLayoutList(Some(&mut handles)) };
@@ -105,10 +115,13 @@ impl Keyboards {
                 layouts.push(layout(raw));
             }
         }
-        let active = layouts.iter().position(|l| l.profile.handle == handle).unwrap_or_else(|| {
-            layouts.push(layout(handle));
-            layouts.len() - 1
-        });
+        let lang = handle as u16;
+        let active = if tip.0 != 0 && (handle == 0 || tip.0 == lang) { layouts.iter().position(|l| l.profile.language == tip.0 && l.profile.class == tip.1 && l.profile.id == tip.2) } else { None }
+            .or_else(|| layouts.iter().position(|l| l.profile.handle == handle))
+            .unwrap_or_else(|| {
+                layouts.push(layout(handle));
+                layouts.len() - 1
+            });
         let changed = self.active != active || self.layouts != layouts;
         self.layouts = layouts;
         self.active = active;
