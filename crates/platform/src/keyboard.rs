@@ -229,13 +229,7 @@ pub fn select_for(window: isize, p: Profile) -> Result<()> {
     if target_hkl != 0 && window != 0 {
         unsafe {
             let top = hwnd(window);
-            let tid = GetWindowThreadProcessId(top, None);
-            let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-            let focus = if tid != 0 && GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() { info.hwndFocus } else { top };
-            posted |= PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl)).is_ok();
-            if focus != top {
-                posted |= PostMessageW(Some(top), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl)).is_ok();
-            }
+            posted = PostMessageW(Some(top), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(target_hkl)).is_ok();
         }
     }
     if posted {
