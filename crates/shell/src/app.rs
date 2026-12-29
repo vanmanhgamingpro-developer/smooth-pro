@@ -258,6 +258,9 @@ impl App {
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
+        st.user_avatar = util::user_picture()
+            .and_then(|p| os::image::load(&p, 96).ok())
+            .map(|p| Bitmap::new(p.w, p.h, p.bgra));
         if st.cfg.tray.language {
             st.keyboards.refresh(wins::foreground(), true);
         }

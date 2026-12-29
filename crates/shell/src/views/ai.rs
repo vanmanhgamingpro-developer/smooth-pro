@@ -46,6 +46,13 @@ pub fn avatar(ui: &Ui, r: Rect, brand: Brand, openai: OpenAiStyle) {
 pub fn logo(ui: &Ui, r: Rect, plan: &Plan) {
     if let Some(brand) = plan.brand() {
         avatar(ui, r, brand, ui.st.cfg.ai.openai);
+    } else if plan.maker.eq_ignore_ascii_case("9router") || plan.name.eq_ignore_ascii_case("9router") {
+        if let Some(bitmap) = ui.st.icon("logo:9router") {
+            let radius = r.h * if ui.st.cfg.ai.avatar == AvatarShape::Circle { 0.5 } else { 0.24 };
+            ui.p.image(&bitmap, r, radius, 1.0);
+        } else {
+            letter(ui.p, &ui.c, &plan.maker, r);
+        }
     } else if let Some(app) = ui.st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&plan.maker)).or_else(|| ui.st.apps.iter().find(|a| a.name.starts_with(&plan.maker))) {
         ui.picture(&IconRef::App(app.id.clone()), r);
     } else {

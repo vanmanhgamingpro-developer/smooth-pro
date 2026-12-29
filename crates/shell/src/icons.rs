@@ -18,6 +18,7 @@ pub const BIG: &str = "big:";
 const CLAUDE_LOGO: &[u8] = include_bytes!("../res/claude.png");
 const OPENAI_LOGO: &[u8] = include_bytes!("../res/openai.png");
 const ANTIGRAVITY_LOGO: &[u8] = include_bytes!("../res/antigravity.png");
+const NINE_ROUTER_LOGO: &[u8] = include_bytes!("../res/9router.png");
 
 /// Slow; runs on a worker thread.
 pub fn load(key: &str) -> Option<Pixels> {
@@ -29,6 +30,9 @@ pub fn load(key: &str) -> Option<Pixels> {
     }
     if matches!(key, "logo:openai" | "logo:codex" | "logo:gpt") {
         return image::decode(OPENAI_LOGO, 96).ok();
+    }
+    if key == "logo:9router" {
+        return image::decode(NINE_ROUTER_LOGO, 96).ok();
     }
     if let Some(p) = key.strip_prefix("preview:") {
         return apps::preview(p, 256);

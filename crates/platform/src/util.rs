@@ -348,13 +348,65 @@ pub fn idle_seconds() -> u32 {
 
 pub fn user_name() -> String {
     use windows::Win32::Security::Authentication::Identity::*;
+    let clean = |s: String| {
+        s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{3164}' | '\u{FEFF}'))
+            .to_string()
+    };
     unsafe {
         let (mut b, mut n) = ([0u16; 256], 256u32);
         if GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) && n > 0 {
-            return text(&b);
+            let name = clean(text(&b[..(n as usize).min(b.len())]));
+            if !name.is_empty() {
+                return name;
+            }
         }
     }
-    std::env::var("USERNAME").unwrap_or_default()
+    clean(std::env::var("USERNAME").unwrap_or_default())
+}
+
+fn user_sid() -> Option<String> {
+    use std::fmt::Write;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, SID, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        if len == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        let info = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as _), len, &mut len);
+        let _ = CloseHandle(token);
+        info.ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid = &*(user.User.Sid.0 as *const SID);
+        let auth = sid.IdentifierAuthority.Value;
+        let authority = u64::from_be_bytes([0, 0, auth[0], auth[1], auth[2], auth[3], auth[4], auth[5]]);
+        let mut out = format!("S-{}-{authority}", sid.Revision);
+        let subs = std::slice::from_raw_parts(sid.SubAuthority.as_ptr(), sid.SubAuthorityCount as usize);
+        for sub in subs {
+            let _ = write!(out, "-{sub}");
+        }
+        Some(out)
+    }
+}
+
+/// Path to the current Windows user's account picture, if one is set.
+pub fn user_picture() -> Option<String> {
+    if let Some(sid) = user_sid() {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}");
+        for value in ["Image192", "Image96", "Image240", "Image448", "Image48", "Image40", "Image32"] {
+            if let Some(path) = reg_text(HKEY_LOCAL_MACHINE, &key, value) {
+                if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub mod session {
