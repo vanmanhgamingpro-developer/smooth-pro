@@ -84,6 +84,33 @@ fn active_profile() -> Option<TF_INPUTPROCESSORPROFILE> {
     Some(p)
 }
 
+fn has_user_keyboard_layout(lang: u16) -> bool {
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+    let prefix = format!("{lang:04X}:0000");
+    let root = r"Control Panel\International\User Profile";
+    for sub in crate::util::reg_keys(HKEY_CURRENT_USER, root) {
+        let path = format!(r"{root}\{sub}");
+        unsafe {
+            let mut k = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(path), None, KEY_READ, &mut k).is_ok() {
+                let mut i = 0u32;
+                let (mut name, mut n) = ([0u16; 128], 128u32);
+                while RegEnumValueW(k, i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None).is_ok() {
+                    let s = String::from_utf16_lossy(&name[..n as usize]);
+                    if s.to_ascii_uppercase().starts_with(&prefix) {
+                        let _ = RegCloseKey(k);
+                        return true;
+                    }
+                    i += 1;
+                    n = 128;
+                }
+                let _ = RegCloseKey(k);
+            }
+        }
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct Keyboards {
     pub layouts: Vec<Layout>,
@@ -111,13 +138,19 @@ impl Keyboards {
         let count = unsafe { GetKeyboardLayoutList(Some(&mut handles)) };
         for h in handles.into_iter().take(count.max(0) as usize) {
             let raw = h.0 as isize;
-            if raw != 0 && !layouts.iter().any(|l| l.profile.handle == raw) {
-                layouts.push(layout(raw));
+            if raw == 0 || layouts.iter().any(|l| l.profile.handle == raw) {
+                continue;
             }
+            let lang = raw as u16;
+            if layouts.iter().any(|l| l.profile.language == lang) && !has_user_keyboard_layout(lang) {
+                continue;
+            }
+            layouts.push(layout(raw));
         }
         let lang = handle as u16;
         let active = if tip.0 != 0 && (handle == 0 || tip.0 == lang) { layouts.iter().position(|l| l.profile.language == tip.0 && l.profile.class == tip.1 && l.profile.id == tip.2) } else { None }
             .or_else(|| layouts.iter().position(|l| l.profile.handle == handle))
+            .or_else(|| (lang != 0).then(|| layouts.iter().position(|l| l.profile.language == lang)).flatten())
             .unwrap_or_else(|| {
                 layouts.push(layout(handle));
                 layouts.len() - 1
