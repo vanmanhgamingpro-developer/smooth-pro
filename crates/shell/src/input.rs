@@ -55,6 +55,13 @@ pub enum Grab {
     },
     /// A window hanging on the pointer by its picture.
     Window,
+    /// Dragging a centered sheet (e.g. Task Manager) by its titlebar.
+    Sheet {
+        win: isize,
+        start_x: f32,
+        start_y: f32,
+        orig: (f32, f32),
+    },
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -237,6 +244,11 @@ impl App {
                 }
             }
             Grab::Window | Grab::Desktop => {}
+            Grab::Sheet { win, start_x, start_y, orig } if *win == h => {
+                self.st.tasks_offset = (orig.0 + x - *start_x, orig.1 + y - *start_y);
+                self.dirty |= topic::VIEW;
+            }
+            Grab::Sheet { .. } => {}
         }
     }
 
@@ -518,6 +530,15 @@ impl App {
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            if slot == Slot::Sheet && button == Button::Left && self.panel() == Some(&What::Tasks) {
+                if let Some(s) = self.screens[n].surface(Slot::Sheet) {
+                    if y <= s.rect.y + 48.0 {
+                        win::capture(Some(h));
+                        self.grab = Grab::Sheet { win: h, start_x: x, start_y: y, orig: self.st.tasks_offset };
+                        return;
+                    }
+                }
+            }
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
@@ -738,7 +759,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Text(..) => {}
+            Grab::Text(..) | Grab::Sheet { .. } => {}
         }
     }
 

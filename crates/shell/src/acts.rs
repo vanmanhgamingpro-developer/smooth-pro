@@ -181,6 +181,10 @@ impl App {
                 self.st.tasks_selected = pid;
                 self.dirty |= topic::STATS | topic::VIEW;
             }
+            Act::ClearTasksSearch => {
+                self.st.drafts.remove(&Field::FindTasks);
+                self.dirty |= topic::EDIT | topic::STATS | topic::VIEW;
+            }
             Act::Window(h) => {
                 if self.panel() == Some(&What::Switcher) {
                     self.end_switch();

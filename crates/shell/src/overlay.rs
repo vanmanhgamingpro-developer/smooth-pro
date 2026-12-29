@@ -454,7 +454,14 @@ impl Overlay {
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
-                w if in_the_middle(w) => layout::middle(cx.ctx, s),
+                w if in_the_middle(w) => {
+                    let mut r = layout::middle(cx.ctx, s);
+                    if matches!(w, What::Tasks) {
+                        r.x = (r.x + st.tasks_offset.0).clamp(12.0, (cx.ctx.w - r.w - 12.0).max(12.0));
+                        r.y = (r.y + st.tasks_offset.1).clamp(12.0, (cx.ctx.h - r.h - 12.0).max(12.0));
+                    }
+                    r
+                }
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),

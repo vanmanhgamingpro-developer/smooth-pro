@@ -226,7 +226,7 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
 }
 
 pub fn tasks_size(ctx: Ctx) -> (f32, f32) {
-    (860.0_f32.min(ctx.w - 24.0), 620.0_f32.min(ctx.h - 90.0))
+    (859.0_f32.min(ctx.w - 24.0), 640.0_f32.min(ctx.h - 48.0))
 }
 
 fn filtered_tasks(st: &State) -> (Vec<&smooth_platform::stats::Process>, Vec<&smooth_platform::stats::Process>) {
@@ -237,7 +237,8 @@ fn filtered_tasks(st: &State) -> (Vec<&smooth_platform::stats::Process>, Vec<&sm
         if !q.is_empty() {
             let name = st.app_name(&p.exe).to_ascii_lowercase();
             let exe = p.exe.to_ascii_lowercase();
-            if !name.contains(&q) && !exe.contains(&q) {
+            let pid = p.pid.to_string();
+            if !name.contains(&q) && !exe.contains(&q) && !pid.contains(&q) {
                 continue;
             }
         }
@@ -294,14 +295,21 @@ pub fn tasks_draw(ui: &mut Ui) {
     ui.icon_button(titlebar.cut_right(32.0).center(30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
     titlebar.cut_right(6.0);
     let search_w = (titlebar.w * 0.65).clamp(180.0, 340.0);
-    ui.field(titlebar.center(search_w, 32.0), Field::FindTasks, tr("Search"), Some(g::SEARCH), 13.0);
+    let mut search_rect = titlebar.center(search_w, 32.0);
+    if !st.draft(Field::FindTasks).is_empty() {
+        let clr = search_rect.cut_right(28.0).center(24.0, 24.0);
+        ui.field(search_rect, Field::FindTasks, tr("Search"), Some(g::SEARCH), 13.0);
+        ui.icon_button(clr, g::CLOSE, tr("Delete"), Act::ClearTasksSearch);
+    } else {
+        ui.field(search_rect, Field::FindTasks, tr("Search"), Some(g::SEARCH), 13.0);
+    }
 
     // Left navigation rail
     let mut rail = area.cut_left(52.0);
     ui.p.fill(rail, 0.0, c.text.alpha(0.03));
     ui.p.fill(rect(rail.right() - 1.0, rail.y, 1.0, rail.h), 0.0, c.text.alpha(0.08));
     rail.cut_top(8.0);
-    for (idx, glyph, label) in [(0u8, g::APPS, tr("Apps")), (1u8, g::SPEED, tr("Performance"))] {
+    for (idx, glyph, label) in [(0u8, g::APPS, tr("Apps")), (1u8, g::SPEED, tr("Performance")), (2u8, g::BOLT, tr("Startup apps"))] {
         let cell = rail.cut_top(44.0).inset(6.0, 4.0);
         let active = st.tasks_tab == idx;
         if active {
@@ -311,11 +319,15 @@ pub fn tasks_draw(ui: &mut Ui) {
         ui.icon_button(cell, glyph, label, Act::TasksTab(idx)).tip = Some(label.into());
     }
     let bottom_set = rail.cut_bottom(44.0).inset(6.0, 4.0);
-    ui.icon_button(bottom_set, g::SETTINGS, "taskmgr.exe", Act::Url("taskmgr.exe".into())).tip = Some("taskmgr.exe".into());
+    ui.icon_button(bottom_set, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))).tip = Some(tr("Settings").into());
 
     let mut content = area.inset(14.0, 10.0);
     if st.tasks_tab == 1 {
         tasks_perf_draw(ui, content);
+        return;
+    }
+    if st.tasks_tab == 2 {
+        tasks_startup_draw(ui, content);
         return;
     }
 
@@ -441,9 +453,27 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn tasks_startup_draw(ui: &mut Ui, mut a: Rect) {
+    let c = ui.c;
+    let mut head = a.cut_top(34.0);
+    ui.button(head.cut_right(140.0).center(140.0, 30.0), None, tr("Windows settings"), Kind::Normal, Act::Url("ms-settings:startupapps".into()));
+    ui.text(tr("Startup apps"), head, 18.0, 600, c.text);
+    a.cut_top(8.0);
+    let entries = smooth_platform::stats::startup_apps();
+    if entries.is_empty() {
+        ui.center(tr("No results"), a, 13.0, 400, c.dim);
+        return;
+    }
+    for name in entries.into_iter().take(12) {
+        let r = a.cut_top(38.0).inset(0.0, 2.0);
+        ui.p.fill(r, 8.0, c.card);
+        ui.text(&name, r.inset(12.0, 0.0), 13.0, 500, c.text);
+    }
+}
+
 pub fn tasks_body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    if st.tasks_tab == 1 {
+    if st.tasks_tab != 0 {
         return;
     }
     let mut a = ui.p.area();

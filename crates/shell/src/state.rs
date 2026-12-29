@@ -227,6 +227,7 @@ pub enum Act {
     TasksTab(u8),
     TasksPerf(u8),
     SelectTask(u32),
+    ClearTasksSearch,
     Window(isize),
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -470,6 +471,7 @@ pub struct State {
     pub tasks_tab: u8,
     pub tasks_perf: u8,
     pub tasks_selected: u32,
+    pub tasks_offset: (f32, f32),
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -586,6 +588,7 @@ impl State {
             tasks_tab: 0,
             tasks_perf: 0,
             tasks_selected: 0,
+            tasks_offset: (0.0, 0.0),
             notes: vec![],
             notes_denied: false,
             toast: None,

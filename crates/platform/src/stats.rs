@@ -154,6 +154,31 @@ impl Sampler {
     }
 }
 
+/// Windows startup entries configured under HKCU / HKLM Run keys.
+pub fn startup_apps() -> Vec<String> {
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    let mut entries = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut h = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, w!(r"Software\Microsoft\Windows\CurrentVersion\Run"), None, KEY_READ, &mut h) }.is_ok() {
+            let mut i = 0u32;
+            let (mut name, mut nl) = ([0u16; 128], 128u32);
+            while unsafe { RegEnumValueW(h, i, Some(PWSTR(name.as_mut_ptr())), &mut nl, None, None, None, None) }.is_ok() {
+                let s = String::from_utf16_lossy(&name[..nl as usize]);
+                if !s.is_empty() && !entries.contains(&s) {
+                    entries.push(s);
+                }
+                i += 1;
+                nl = 128;
+            }
+            unsafe {
+                let _ = RegCloseKey(h);
+            }
+        }
+    }
+    entries
+}
+
 pub fn adapters() -> Vec<(u32, String)> {
     unsafe {
         let mut table = std::ptr::null_mut();

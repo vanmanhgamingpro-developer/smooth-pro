@@ -331,8 +331,17 @@ pub fn is_shell(pid: u32) -> bool {
     pid == 0 || pid == p
 }
 /// End a program, but never the desktop.
+fn is_critical_process(pid: u32) -> bool {
+    if pid <= 4 || pid == unsafe { windows::Win32::System::Threading::GetCurrentProcessId() } {
+        return true;
+    }
+    let Some(path) = crate::util::process_path(pid) else { return false };
+    let stem = crate::util::file_stem(&path).to_ascii_lowercase();
+    matches!(stem.as_str(), "csrss" | "smss" | "lsass" | "wininit" | "winlogon" | "services" | "svchost" | "dwm" | "sihost" | "fontdrvhost" | "lsaiso")
+}
+
 pub fn end_task(pid: u32) -> bool {
-    !is_shell(pid) && end(pid)
+    !is_shell(pid) && !is_critical_process(pid) && end(pid)
 }
 pub fn end(pid: u32) -> bool {
     unsafe {
