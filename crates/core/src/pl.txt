@@ -957,3 +957,15 @@ Phone = Telefon
 Bluetooth = Bluetooth
 
 Name = Nazwa
+App history = Historia aplikacji
+Processes = Procesy
+Logical processors = Procesory logiczne
+Utilization = Wykorzystanie
+In use = W użyciu
+Available = Dostępna
+Capacity = Pojemność
+Receive = Odbieranie
+Send = Wysyłanie
+Status = Stan
+Description = Opis
+Account = Konto

@@ -171,13 +171,13 @@ impl App {
             }
             Act::TasksTab(tab) => {
                 self.st.tasks_tab = tab;
-                if tab == 2 && self.st.startup.is_empty() {
+                if tab == 3 && self.st.startup.is_empty() {
                     self.st.startup = smooth_platform::stats::startup_apps();
                 }
-                if tab == 5 && self.st.services.is_empty() {
+                if tab == 6 && self.st.services.is_empty() {
                     self.st.services = smooth_platform::stats::services();
                 }
-                if matches!(tab, 0 | 4) {
+                if matches!(tab, 0 | 2 | 5) {
                     self.later(Tick::Stats, 0);
                 }
                 self.dirty |= topic::STATS | topic::VIEW;

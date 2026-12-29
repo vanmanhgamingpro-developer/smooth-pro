@@ -601,7 +601,7 @@ impl App {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(Island::Memory)) => Some((true, true)),
                     Some(What::Widget(Island::Cpu)) => Some((false, true)),
-                    Some(What::Tasks) => Some((self.st.tasks_by_memory, self.st.tasks_tab != 4)),
+                    Some(What::Tasks) => Some((self.st.tasks_by_memory, self.st.tasks_tab != 5)),
                     _ => None,
                 };
                 let _ = self.to.stats.send((top, self.st.cfg.bar.widgets.adapter.clone()));
@@ -717,7 +717,7 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai, self.limits_request);
                 self.after(Tick::Claude, 0);
                 self.refresh_antigravity(false);
-                self.after(Tick::Limits, if self.st.cfg.bar.shows(Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.cfg.bar.shows(Island::Ai) { 10_000 } else { 600_000 });
             }
             Tick::Claude => {
                 if !self.game {

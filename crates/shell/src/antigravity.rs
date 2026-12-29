@@ -34,7 +34,7 @@ impl Source {
     }
 
     pub fn refresh(&mut self, link: &Link, manual: bool) -> bool {
-        if self.busy || !manual && self.requested.is_some_and(|t| t.elapsed() < Duration::from_secs(300)) {
+        if self.busy || !manual && self.requested.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
             return false;
         }
         self.busy = true;

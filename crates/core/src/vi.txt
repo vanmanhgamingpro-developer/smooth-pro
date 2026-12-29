@@ -966,3 +966,15 @@ Phone = Điện thoại
 Bluetooth = Bluetooth
 
 Name = Tên
+App history = Lịch sử ứng dụng
+Processes = Tiến trình
+Logical processors = Bộ xử lý logic
+Utilization = Sử dụng
+In use = Đang dùng
+Available = Sẵn sàng
+Capacity = Dung lượng
+Receive = Nhận
+Send = Gửi
+Status = Trạng thái
+Description = Mô tả
+Account = Tài khoản

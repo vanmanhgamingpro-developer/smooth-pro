@@ -312,10 +312,11 @@ pub fn tasks_draw(ui: &mut Ui) {
     for (idx, glyph, label) in [
         (0u8, g::APPS, tr("Apps")),
         (1u8, g::SPEED, tr("Performance")),
-        (2u8, g::BOLT, tr("Startup apps")),
-        (3u8, g::PERSON, tr("Users")),
-        (4u8, g::LIST, tr("Details")),
-        (5u8, g::PUZZLE, tr("Services")),
+        (2u8, g::CLOCK, tr("App history")),
+        (3u8, g::BOLT, tr("Startup apps")),
+        (4u8, g::PERSON, tr("Users")),
+        (5u8, g::LIST, tr("Details")),
+        (6u8, g::PUZZLE, tr("Services")),
     ] {
         let cell = rail.cut_top(44.0).inset(6.0, 4.0);
         let active = st.tasks_tab == idx;
@@ -335,18 +336,22 @@ pub fn tasks_draw(ui: &mut Ui) {
             return;
         }
         2 => {
-            tasks_startup_draw(ui, content);
+            tasks_history_draw(ui, content);
             return;
         }
         3 => {
-            tasks_users_draw(ui, content);
+            tasks_startup_draw(ui, content);
             return;
         }
         4 => {
-            tasks_details_draw(ui, content);
+            tasks_users_draw(ui, content);
             return;
         }
         5 => {
+            tasks_details_draw(ui, content);
+            return;
+        }
+        6 => {
             tasks_services_draw(ui, content);
             return;
         }
@@ -395,83 +400,142 @@ pub fn tasks_draw(ui: &mut Ui) {
     }
 }
 
+fn perf_stat(ui: &mut Ui, r: Rect, label: &str, value: &str) {
+    let c = ui.c;
+    ui.text(label, rect(r.x, r.y, r.w, 16.0), 11.5, 400, c.dim);
+    ui.text(value, rect(r.x, r.y + 17.0, r.w, 22.0), 15.0, 600, c.text);
+}
+
 fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     ui.text(tr("Performance"), a.cut_top(32.0), 18.0, 600, c.text);
     a.cut_top(8.0);
-    let mut left = a.cut_left(200.0);
+    let mut left = a.cut_left(208.0);
     a.cut_left(12.0);
     let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
-    let disk = st.stats.disks.iter().map(|d| d.busy).fold(0.0_f32, f32::max);
     let (down, up) = st.network_rate();
 
-    let items = [
-        (0u8, "CPU", percent(st.stats.cpu), Some(st.stats.cpu)),
-        (1u8, tr("Memory"), format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)), Some(ram)),
-        (2u8, tr("Disk"), percent(disk), Some(disk)),
-        (3u8, tr("Network"), format!("↓{} ↑{}", speed(down), speed(up)), None),
+    let mut items: Vec<(u8, String, String, Option<f32>)> = vec![
+        (0, "CPU".into(), percent(st.stats.cpu), Some(st.stats.cpu)),
+        (1, tr("Memory").into(), format!("{} / {} ({})", bytes(st.stats.mem_used), bytes(st.stats.mem_total), percent(ram)), Some(ram)),
     ];
-    for (idx, label, sub, frac) in items {
-        let card = left.cut_top(66.0).inset(0.0, 3.0);
-        let active = st.tasks_perf == idx;
-        ui.p.fill(card, 10.0, if active { c.text.alpha(0.11) } else { c.card });
-        if active {
-            ui.p.fill(rect(card.x, card.y + 10.0, 3.0, card.h - 20.0), 1.5, c.accent);
+    for (i, d) in st.stats.disks.iter().enumerate() {
+        items.push((2 + i as u8, format!("{} {i} ({}:)", tr("Disk"), d.letter), format!("{} · {}", d.label, percent(d.busy)), Some(d.busy)));
+    }
+    let net_idx = 2 + st.stats.disks.len() as u8;
+    let net_title = if st.net.name.is_empty() { tr("Network") } else { &st.net.name };
+    items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), None));
+
+    let active_perf = if st.tasks_perf <= net_idx { st.tasks_perf } else { 0 };
+    for (idx, label, sub, frac) in &items {
+        let card = left.cut_top(58.0).inset(0.0, 2.5);
+        if card.h < 30.0 {
+            break;
         }
-        ui.spot(card, label, 10.0, Act::TasksPerf(idx));
-        ui.text(label, rect(card.x + 14.0, card.y + 10.0, card.w - 24.0, 18.0), 13.0, 600, c.text);
-        ui.text(&sub, rect(card.x + 14.0, card.y + 32.0, card.w - 24.0, 18.0), 12.0, 500, frac.map_or(c.dim, |f| load_color(&c, f)));
+        let active = active_perf == *idx;
+        ui.p.fill(card, 8.0, if active { c.text.alpha(0.11) } else { c.card });
+        if active {
+            ui.p.fill(rect(card.x, card.y + 8.0, 3.0, card.h - 16.0), 1.5, c.accent);
+        }
+        ui.spot(card, label, 8.0, Act::TasksPerf(*idx));
+        ui.text(label, rect(card.x + 12.0, card.y + 8.0, card.w - 20.0, 18.0), 12.5, 600, c.text);
+        ui.text(sub, rect(card.x + 12.0, card.y + 28.0, card.w - 20.0, 16.0), 11.5, 500, frac.map_or(c.dim, |f| load_color(&c, f)));
     }
 
-    // Right chart pane
+    // Right chart + detail stats pane
     ui.card(a);
     let mut inner = a.inset(16.0, 14.0);
-    match st.tasks_perf {
-        0 => {
-            title(ui, &mut inner, "CPU", &percent(st.stats.cpu));
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+    if active_perf == 0 {
+        title(ui, &mut inner, "CPU", &percent(st.stats.cpu));
+        let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+        while h.len() < 60 {
+            h.insert(0, 0.0);
+        }
+        ui.p.chart(inner.cut_top(210.0), &h, 2.0, load_color(&c, st.stats.cpu), true);
+        inner.cut_top(14.0);
+        let cols = inner.cut_top(44.0).columns(3, 12.0);
+        let procs: usize = st.top.iter().map(|p| p.count.max(1)).sum();
+        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        perf_stat(ui, cols[0], tr("Utilization"), &percent(st.stats.cpu));
+        perf_stat(ui, cols[1], tr("Processes"), &procs.to_string());
+        perf_stat(ui, cols[2], tr("Logical processors"), &cpus.to_string());
+    } else if active_perf == 1 {
+        title(ui, &mut inner, tr("Memory"), &format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)));
+        let mut h: Vec<f32> = st.ram.iter().copied().collect();
+        while h.len() < 60 {
+            h.insert(0, 0.0);
+        }
+        ui.p.chart(inner.cut_top(210.0), &h, 2.0, load_color(&c, ram), true);
+        inner.cut_top(14.0);
+        let cols = inner.cut_top(44.0).columns(3, 12.0);
+        let avail = st.stats.mem_total.saturating_sub(st.stats.mem_used);
+        perf_stat(ui, cols[0], tr("In use"), &bytes(st.stats.mem_used));
+        perf_stat(ui, cols[1], tr("Available"), &bytes(avail));
+        perf_stat(ui, cols[2], tr("Capacity"), &bytes(st.stats.mem_total));
+    } else if active_perf < net_idx {
+        let di = (active_perf - 2) as usize;
+        if let Some(d) = st.stats.disks.get(di) {
+            title(ui, &mut inner, &format!("{} {di} ({}:)", tr("Disk"), d.letter), &d.label);
+            let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
+            let row = inner.cut_top(60.0).inset(0.0, 6.0);
+            ui.p.fill(row, 8.0, c.text.alpha(0.05));
+            let q = row.inset(12.0, 10.0);
+            ui.text(&format!("{} · {} {}", percent(d.busy), bytes(d.free), tr("free")), rect(q.x, q.y, q.w, 18.0), 12.5, 500, c.text);
+            let bar = rect(q.x, q.bottom() - 8.0, q.w, 6.0);
+            ui.p.fill(bar, 3.0, c.track);
+            ui.p.fill(rect(bar.x, bar.y, (bar.w * used).max(6.0), bar.h), 3.0, load_color(&c, used));
+            inner.cut_top(14.0);
+            let cols = inner.cut_top(44.0).columns(3, 12.0);
+            perf_stat(ui, cols[0], tr("Utilization"), &percent(d.busy));
+            perf_stat(ui, cols[1], tr("Capacity"), &bytes(d.total));
+            perf_stat(ui, cols[2], tr("Available"), &bytes(d.free));
+        }
+    } else {
+        title(ui, &mut inner, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
+        let chart = inner.cut_top(210.0);
+        let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+        for (k, col) in [(0, c.accent), (1, c.good)] {
+            let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(inner.cut_top(220.0), &h, 2.0, load_color(&c, st.stats.cpu), true);
+            ui.p.chart(chart, &h, 2.0, col, k == 0);
         }
-        1 => {
-            title(ui, &mut inner, tr("Memory"), &format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)));
-            let mut h: Vec<f32> = st.ram.iter().copied().collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
-            }
-            ui.p.chart(inner.cut_top(220.0), &h, 2.0, load_color(&c, ram), true);
-        }
-        2 => {
-            title(ui, &mut inner, tr("Disk"), &percent(disk));
-            for d in &st.stats.disks {
-                let row = inner.cut_top(58.0).inset(0.0, 4.0);
-                ui.p.fill(row, 8.0, c.text.alpha(0.05));
-                let mut q = row.inset(12.0, 8.0);
-                let mut top = q.cut_top(18.0);
-                ui.right(&format!("{} · {} {}", percent(d.busy), bytes(d.free), tr("free")), top.cut_right(170.0), 12.0, 400, c.dim);
-                ui.text(&format!("{} ({}:)", d.label, d.letter), top, 12.5, 600, c.text);
-                let bar = rect(q.x, q.bottom() - 8.0, q.w, 6.0);
-                let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(bar, 3.0, c.track);
-                ui.p.fill(rect(bar.x, bar.y, (bar.w * used).max(6.0), bar.h), 3.0, load_color(&c, used));
-            }
-        }
-        _ => {
-            title(ui, &mut inner, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
-            let chart = inner.cut_top(210.0);
-            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
-            for (k, col) in [(0, c.accent), (1, c.good)] {
-                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
-                while h.len() < 60 {
-                    h.insert(0, 0.0);
-                }
-                ui.p.chart(chart, &h, 2.0, col, k == 0);
-            }
-            inner.cut_top(12.0);
-            ui.text(&format!("↓ {}   ↑ {}", speed(down), speed(up)), inner.cut_top(24.0), 14.0, 600, c.text);
-        }
+        inner.cut_top(14.0);
+        let cols = inner.cut_top(44.0).columns(2, 12.0);
+        perf_stat(ui, cols[0], tr("Receive"), &speed(down));
+        perf_stat(ui, cols[1], tr("Send"), &speed(up));
+    }
+}
+
+fn filtered_history(st: &State) -> Vec<&smooth_platform::stats::Process> {
+    let q = st.draft(Field::FindTasks).trim().to_ascii_lowercase();
+    st.top.iter().filter(|p| q.is_empty() || st.app_name(&p.exe).to_ascii_lowercase().contains(&q) || p.exe.to_ascii_lowercase().contains(&q)).collect()
+}
+
+fn tasks_history_draw(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.text(tr("App history"), a.cut_top(34.0), 18.0, 600, c.text);
+    a.cut_top(8.0);
+    let hdr = a.cut_top(34.0);
+    ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
+    let mut hrow = hdr;
+    let proc_col = hrow.cut_right(86.0);
+    let ram_col = hrow.cut_right(96.0);
+    let cpu_col = hrow.cut_right(78.0);
+    ui.text(tr("Name"), rect(hrow.x + 10.0, hrow.y + 8.0, hrow.w - 16.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(cpu_col.x, cpu_col.y + 4.0, 1.0, cpu_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right("CPU", rect(cpu_col.x + 4.0, cpu_col.y + 8.0, cpu_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(ram_col.x, ram_col.y + 4.0, 1.0, ram_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right(tr("Memory"), rect(ram_col.x + 4.0, ram_col.y + 8.0, ram_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(proc_col.x, proc_col.y + 4.0, 1.0, proc_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right(tr("Processes"), rect(proc_col.x + 4.0, proc_col.y + 8.0, proc_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+
+    let count = filtered_history(st).len();
+    if count == 0 {
+        ui.center(tr("No results"), a, 13.0, 400, c.dim);
+    } else {
+        ui.out.body = Some((a, count as f32 * 34.0));
     }
 }
 
@@ -498,8 +562,14 @@ fn tasks_startup_draw(ui: &mut Ui, mut a: Rect) {
     a.cut_top(8.0);
     let mut hdr = a.cut_top(30.0);
     ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
-    hdr.cut_right(96.0);
-    ui.text(tr("Name"), rect(hdr.x + 10.0, hdr.y + 6.0, hdr.w - 16.0, 18.0), 12.0, 600, c.dim);
+    let status_col = hdr.cut_right(96.0);
+    let name_w = ((hdr.w - 20.0) * 0.42).clamp(140.0, 260.0);
+    let name_col = hdr.cut_left(name_w + 10.0);
+    ui.text(tr("Name"), rect(name_col.x + 10.0, name_col.y + 6.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(hdr.x, hdr.y + 4.0, 1.0, hdr.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.text(tr("Command"), rect(hdr.x + 6.0, hdr.y + 6.0, hdr.w - 12.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(status_col.x, status_col.y + 4.0, 1.0, status_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right(tr("Status"), rect(status_col.x + 4.0, status_col.y + 6.0, status_col.w - 12.0, 18.0), 12.0, 600, c.dim);
     let count = filtered_startup(st).len();
     if count == 0 {
         ui.center(tr("No results"), a, 13.0, 400, c.dim);
@@ -515,29 +585,39 @@ fn tasks_users_draw(ui: &mut Ui, mut a: Rect) {
     let hdr = a.cut_top(44.0);
     ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
     let mut hrow = hdr;
-    let ram_col = hrow.cut_right(108.0);
-    let cpu_col = hrow.cut_right(84.0);
-    let status_col = hrow.cut_right(100.0);
+    let net_col = hrow.cut_right(112.0);
+    let disk_col = hrow.cut_right(72.0);
+    let ram_col = hrow.cut_right(98.0);
+    let cpu_col = hrow.cut_right(78.0);
+    let status_col = hrow.cut_right(94.0);
     let name_col = hrow;
     let ram_frac = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
+    let disk = st.stats.disks.iter().map(|d| d.busy).fold(0.0_f32, f32::max);
+    let (down, up) = st.network_rate();
 
     ui.text(tr("Users"), rect(name_col.x + 10.0, name_col.y + 18.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
     ui.p.fill(rect(status_col.x, status_col.y + 4.0, 1.0, status_col.h - 8.0), 0.0, c.text.alpha(0.08));
-    ui.p.fill(rect(cpu_col.x, cpu_col.y + 4.0, 1.0, cpu_col.h - 8.0), 0.0, c.text.alpha(0.08));
-    ui.right(&percent(st.stats.cpu), rect(cpu_col.x + 4.0, cpu_col.y + 4.0, cpu_col.w - 12.0, 18.0), 14.0, 600, c.text);
-    ui.right("CPU", rect(cpu_col.x + 4.0, cpu_col.y + 23.0, cpu_col.w - 12.0, 16.0), 11.0, 500, c.dim);
-    ui.p.fill(rect(ram_col.x, ram_col.y + 4.0, 1.0, ram_col.h - 8.0), 0.0, c.text.alpha(0.08));
-    ui.right(&percent(ram_frac), rect(ram_col.x + 4.0, ram_col.y + 4.0, ram_col.w - 12.0, 18.0), 14.0, 600, c.text);
-    ui.right(tr("Memory"), rect(ram_col.x + 4.0, ram_col.y + 23.0, ram_col.w - 12.0, 16.0), 11.0, 500, c.dim);
+    ui.text(tr("Status"), rect(status_col.x + 8.0, status_col.y + 18.0, status_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+    for (col, top, sub) in
+        [(cpu_col, percent(st.stats.cpu), "CPU"), (ram_col, percent(ram_frac), tr("Memory")), (disk_col, percent(disk), tr("Disk")), (net_col, format!("↓{}", speed(down)), tr("Network"))]
+    {
+        ui.p.fill(rect(col.x, col.y + 4.0, 1.0, col.h - 8.0), 0.0, c.text.alpha(0.08));
+        ui.right(&top, rect(col.x + 4.0, col.y + 4.0, col.w - 12.0, 18.0), 14.0, 600, c.text);
+        ui.right(sub, rect(col.x + 4.0, col.y + 23.0, col.w - 12.0, 16.0), 11.0, 500, c.dim);
+    }
 
     let r = a.cut_top(42.0);
     let mut line = r;
-    let ram_cell = line.cut_right(108.0);
-    let cpu_cell = line.cut_right(84.0);
-    let status_cell = line.cut_right(100.0);
+    let net_cell = line.cut_right(112.0);
+    let disk_cell = line.cut_right(72.0);
+    let ram_cell = line.cut_right(98.0);
+    let cpu_cell = line.cut_right(78.0);
+    let status_cell = line.cut_right(94.0);
     let mut name_cell = line.inset(10.0, 0.0);
     ui.p.fill(rect(cpu_cell.x + 1.0, cpu_cell.y + 1.0, cpu_cell.w - 2.0, cpu_cell.h - 2.0), 0.0, heat_bg(&c, st.stats.cpu));
     ui.p.fill(rect(ram_cell.x + 1.0, ram_cell.y + 1.0, ram_cell.w - 2.0, ram_cell.h - 2.0), 0.0, heat_bg(&c, ram_frac));
+    ui.p.fill(rect(disk_cell.x + 1.0, disk_cell.y + 1.0, disk_cell.w - 2.0, disk_cell.h - 2.0), 0.0, heat_bg(&c, disk));
+    ui.p.fill(rect(net_cell.x + 1.0, net_cell.y + 1.0, net_cell.w - 2.0, net_cell.h - 2.0), 0.0, heat_bg(&c, if down + up > 0.0 { 0.1 } else { 0.0 }));
     ui.p.icon(g::PERSON, name_cell.cut_left(20.0).center(16.0, 16.0), 15.0, c.accent);
     name_cell.cut_left(8.0);
     let uname = if st.user.is_empty() { "Windows" } else { &st.user };
@@ -545,6 +625,8 @@ fn tasks_users_draw(ui: &mut Ui, mut a: Rect) {
     ui.text(tr("Running"), status_cell.inset(8.0, 0.0), 12.0, 500, c.good);
     ui.right(&share(st.stats.cpu), rect(cpu_cell.x + 4.0, cpu_cell.y, cpu_cell.w - 12.0, cpu_cell.h), 12.0, 500, c.text);
     ui.right(&bytes(st.stats.mem_used), rect(ram_cell.x + 4.0, ram_cell.y, ram_cell.w - 12.0, ram_cell.h), 12.0, 500, c.text);
+    ui.right(&percent(disk), rect(disk_cell.x + 4.0, disk_cell.y, disk_cell.w - 12.0, disk_cell.h), 12.0, 500, c.text);
+    ui.right(&speed(down), rect(net_cell.x + 4.0, net_cell.y, net_cell.w - 12.0, net_cell.h), 11.5, 500, c.text);
     ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.0, c.text.alpha(0.06));
 }
 
@@ -561,16 +643,20 @@ fn tasks_details_draw(ui: &mut Ui, mut a: Rect) {
     ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
     let mut hrow = hdr;
     hrow.cut_right(34.0);
-    let ram_col = hrow.cut_right(96.0);
-    let cpu_col = hrow.cut_right(72.0);
-    let pid_col = hrow.cut_right(72.0);
-    let status_col = hrow.cut_right(94.0);
+    let ram_col = hrow.cut_right(94.0);
+    let cpu_col = hrow.cut_right(68.0);
+    let acct_col = hrow.cut_right(108.0);
+    let pid_col = hrow.cut_right(68.0);
+    let status_col = hrow.cut_right(90.0);
     let name_col = hrow;
 
     ui.text(tr("Name"), rect(name_col.x + 10.0, name_col.y + 8.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
     ui.p.fill(rect(status_col.x, status_col.y + 4.0, 1.0, status_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.text(tr("Status"), rect(status_col.x + 6.0, status_col.y + 8.0, status_col.w - 12.0, 18.0), 12.0, 600, c.dim);
     ui.p.fill(rect(pid_col.x, pid_col.y + 4.0, 1.0, pid_col.h - 8.0), 0.0, c.text.alpha(0.08));
     ui.right("PID", rect(pid_col.x + 4.0, pid_col.y + 8.0, pid_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(acct_col.x, acct_col.y + 4.0, 1.0, acct_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.text(tr("Account"), rect(acct_col.x + 6.0, acct_col.y + 8.0, acct_col.w - 12.0, 18.0), 12.0, 600, c.dim);
     ui.p.fill(rect(cpu_col.x, cpu_col.y + 4.0, 1.0, cpu_col.h - 8.0), 0.0, c.text.alpha(0.08));
     ui.spot(cpu_col, "CPU", 4.0, Act::SortTasks(false));
     ui.right("CPU", rect(cpu_col.x + 4.0, cpu_col.y + 8.0, cpu_col.w - 12.0, 18.0), 12.0, 600, if !st.tasks_by_memory { c.accent } else { c.dim });
@@ -596,12 +682,17 @@ fn tasks_services_draw(ui: &mut Ui, mut a: Rect) {
     let hdr = a.cut_top(34.0);
     ui.p.fill(rect(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), 0.0, c.text.alpha(0.12));
     let mut hrow = hdr;
-    let _status_col = hrow.cut_right(104.0);
+    let status_col = hrow.cut_right(104.0);
     let pid_col = hrow.cut_right(76.0);
-    let name_col = hrow;
+    let name_w = ((hrow.w - 10.0) * 0.36).clamp(130.0, 220.0);
+    let name_col = hrow.cut_left(name_w + 10.0);
     ui.text(tr("Name"), rect(name_col.x + 10.0, name_col.y + 8.0, name_col.w - 16.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(hrow.x, hrow.y + 4.0, 1.0, hrow.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.text(tr("Description"), rect(hrow.x + 6.0, hrow.y + 8.0, hrow.w - 12.0, 18.0), 12.0, 600, c.dim);
     ui.p.fill(rect(pid_col.x, pid_col.y + 4.0, 1.0, pid_col.h - 8.0), 0.0, c.text.alpha(0.08));
     ui.right("PID", rect(pid_col.x + 4.0, pid_col.y + 8.0, pid_col.w - 12.0, 18.0), 12.0, 600, c.dim);
+    ui.p.fill(rect(status_col.x, status_col.y + 4.0, 1.0, status_col.h - 8.0), 0.0, c.text.alpha(0.08));
+    ui.right(tr("Status"), rect(status_col.x + 4.0, status_col.y + 8.0, status_col.w - 12.0, 18.0), 12.0, 600, c.dim);
 
     let count = filtered_services(st).len();
     if count == 0 {
@@ -617,6 +708,26 @@ pub fn tasks_body(ui: &mut Ui) {
     let ram_total = st.stats.mem_total.max(1) as f32;
     match st.tasks_tab {
         2 => {
+            for p in filtered_history(st) {
+                let r = a.cut_top(34.0);
+                let mut line = r;
+                let proc_col = line.cut_right(86.0);
+                let ram_col = line.cut_right(96.0);
+                let cpu_col = line.cut_right(78.0);
+                let mut nr = line.inset(10.0, 0.0);
+                ui.p.fill(rect(cpu_col.x + 1.0, cpu_col.y + 1.0, cpu_col.w - 2.0, cpu_col.h - 2.0), 0.0, heat_bg(&c, p.cpu));
+                ui.p.fill(rect(ram_col.x + 1.0, ram_col.y + 1.0, ram_col.w - 2.0, ram_col.h - 2.0), 0.0, heat_bg(&c, p.memory as f32 / ram_total * 2.5));
+                ui.picture(&IconRef::App(p.exe.clone()), nr.cut_left(18.0).center(16.0, 16.0));
+                nr.cut_left(8.0);
+                ui.text(&st.app_name(&p.exe), nr, 12.5, 400, c.text);
+                ui.right(&share(p.cpu), rect(cpu_col.x + 4.0, cpu_col.y, cpu_col.w - 12.0, cpu_col.h), 12.0, 500, c.text);
+                ui.right(&bytes(p.memory), rect(ram_col.x + 4.0, ram_col.y, ram_col.w - 12.0, ram_col.h), 12.0, 500, c.text);
+                ui.right(&p.count.max(1).to_string(), rect(proc_col.x + 4.0, proc_col.y, proc_col.w - 12.0, proc_col.h), 12.0, 400, c.dim);
+                ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.0, c.text.alpha(0.04));
+            }
+            return;
+        }
+        3 => {
             for item in filtered_startup(st) {
                 let r = a.cut_top(34.0);
                 let mut line = r;
@@ -637,7 +748,8 @@ pub fn tasks_body(ui: &mut Ui) {
             }
             return;
         }
-        4 => {
+        5 => {
+            let uname = if st.user.is_empty() { "Windows" } else { &st.user };
             for p in filtered_details(st) {
                 let r = a.cut_top(34.0);
                 if st.tasks_selected == p.pid && p.pid != 0 {
@@ -645,10 +757,11 @@ pub fn tasks_body(ui: &mut Ui) {
                 }
                 let mut line = r;
                 let end = line.cut_right(34.0).center(24.0, 24.0);
-                let ram_col = line.cut_right(96.0);
-                let cpu_col = line.cut_right(72.0);
-                let pid_col = line.cut_right(72.0);
-                let status_col = line.cut_right(94.0);
+                let ram_col = line.cut_right(94.0);
+                let cpu_col = line.cut_right(68.0);
+                let acct_col = line.cut_right(108.0);
+                let pid_col = line.cut_right(68.0);
+                let status_col = line.cut_right(90.0);
                 let name_col = line;
 
                 ui.p.fill(rect(cpu_col.x + 1.0, cpu_col.y + 1.0, cpu_col.w - 2.0, cpu_col.h - 2.0), 0.0, heat_bg(&c, p.cpu));
@@ -659,6 +772,7 @@ pub fn tasks_body(ui: &mut Ui) {
 
                 ui.text(tr("Running"), status_col.inset(6.0, 0.0), 11.5, 400, c.dim);
                 ui.right(&p.pid.to_string(), rect(pid_col.x + 4.0, pid_col.y, pid_col.w - 12.0, pid_col.h), 12.0, 400, c.dim);
+                ui.text(uname, acct_col.inset(6.0, 0.0), 11.5, 400, c.dim);
                 ui.right(&share(p.cpu), rect(cpu_col.x + 4.0, cpu_col.y, cpu_col.w - 12.0, cpu_col.h), 12.0, 500, c.text);
                 ui.right(&bytes(p.memory), rect(ram_col.x + 4.0, ram_col.y, ram_col.w - 12.0, ram_col.h), 12.0, 500, c.text);
 
@@ -670,7 +784,7 @@ pub fn tasks_body(ui: &mut Ui) {
             }
             return;
         }
-        5 => {
+        6 => {
             for s in filtered_services(st) {
                 let r = a.cut_top(34.0);
                 let mut line = r;
