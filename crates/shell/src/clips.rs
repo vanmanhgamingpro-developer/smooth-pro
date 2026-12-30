@@ -99,10 +99,13 @@ impl App {
     }
     /// The list has changed, and these pictures are no longer in it.
     pub fn forget_pictures(&mut self, gone: Vec<String>) {
+        if self.st.qr.as_ref().is_some_and(|(id, _)| self.st.stash.get(*id).is_none()) {
+            self.st.qr = None;
+        }
         let ours = file("stash");
         for p in gone {
             let path = std::path::Path::new(&p);
-            if path.starts_with(&ours) {
+            if smooth_platform::vault::ours(&p) {
                 let mut icons = self.st.icons.borrow_mut();
                 icons.remove(&format!("preview:{p}"));
                 icons.remove(&format!("{BIG}{p}"));
@@ -122,6 +125,12 @@ impl App {
         self.unsaved.stash = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
+    }
+    /// Apply retention changes at the next minute boundary, leaving time to undo a selection.
+    pub fn expire_clips(&mut self) {
+        if let Some(gone) = self.st.stash.tidy(util::now(), self.st.cfg.feeds.forget_days) {
+            self.forget_pictures(gone);
+        }
     }
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
@@ -146,6 +155,7 @@ impl App {
         self.dirty |= topic::LISTS;
     }
     pub fn open_clips(&mut self) {
+        self.st.qr = None;
         self.st.drafts.insert(Field::Clips, TextBox::default());
         self.st.now = util::local_now();
         self.sort_clips(Sort::All);
@@ -233,8 +243,10 @@ impl App {
         }
         let clip = match k {
             StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
-            StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
-            StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
+            StashKind::Files(f) => Some(f.iter().inspect(|p| smooth_platform::vault::lend(p)).filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>())
+                .filter(|f| !f.is_empty())
+                .map(clipboard::Clip::Files),
+            StashKind::Image(p) => smooth_platform::vault::read(p).ok().map(clipboard::Clip::Png),
         };
         match clip {
             Some(c) => clipboard::write(self.link_host(), &c),
@@ -377,6 +389,7 @@ impl App {
         self.close(false);
         self.drop_shot();
         util::thread("edit", move || {
+            smooth_platform::vault::lend(&path);
             apps::draw_on(&path);
         });
     }

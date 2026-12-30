@@ -34,6 +34,9 @@ pub mod g {
     pub const PIN: char = '\u{E718}';
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
+    pub const MINIMIZE: char = '\u{E921}';
+    pub const MAXIMIZE: char = '\u{E922}';
+    pub const RESTORE: char = '\u{E923}';
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
@@ -52,6 +55,7 @@ pub mod g {
     pub const NIGHT: char = '\u{F08C}';
     pub const TIMER: char = '\u{E916}';
     pub const CLOCK: char = '\u{E823}';
+    pub const GPU: char = '\u{E7F8}';
     pub const CPU: char = '\u{E950}';
     pub const LIST: char = '\u{EA37}';
     pub const PUZZLE: char = '\u{EA86}';
@@ -71,6 +75,7 @@ pub mod g {
     pub const LINK: char = '\u{E71B}';
     pub const SHIELD: char = '\u{EA18}';
     pub const PICTURE: char = '\u{E8B9}';
+    pub const QR: char = '\u{ED14}';
     pub const TEXT: char = '\u{E8D2}';
     pub const MORE: char = '\u{E712}';
     pub const LEAF: char = '\u{EC0A}';

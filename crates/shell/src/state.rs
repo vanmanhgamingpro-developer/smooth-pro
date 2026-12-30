@@ -7,7 +7,7 @@ use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
-use smooth_core::release::{Release, Version};
+use smooth_core::release::{Memory, Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -40,6 +40,7 @@ pub enum What {
     Calendar,
     Widget(Island),
     Tasks,
+    ResourceDetail(Island),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -68,6 +69,9 @@ pub enum Menu {
     Folder(String),
     PutInFolder(String),
     StartApp(String),
+    StartFolder(u64),
+    StartDestinations(String, usize),
+    MediaSources,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -77,6 +81,7 @@ pub enum Menu {
     Volume,
     Battery,
     Clock,
+    Tools,
     Power,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
@@ -99,10 +104,12 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    Diagnostics,
+    Updates,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 17] = [
         Page::General,
         Page::Look,
         Page::Bar,
@@ -117,6 +124,8 @@ impl Page {
         Page::Ai,
         Page::Feeds,
         Page::Privacy,
+        Page::Diagnostics,
+        Page::Updates,
         Page::About,
     ];
 }
@@ -138,6 +147,7 @@ pub enum Field {
     FindApp,
     FindTasks,
     Search,
+    StartFolder,
     Todo,
     Agenda,
     Timer,
@@ -214,6 +224,7 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    Start(crate::start::Command),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -244,9 +255,13 @@ pub enum Act {
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
+    ReadImage(u64),
+    ShowQr(u64),
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    TasksMinimize,
+    TasksMaximize,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -294,12 +309,15 @@ pub enum Act {
     BalanceApps,
     Set(Change),
     Autostart(bool),
+    RefreshDiagnostics,
     ClaudeSetup,
     RefreshClaude,
     RefreshAi,
+    RefreshPlan(String),
     RefreshAntigravity,
     /// Ask for a new version now.
     LookForUpdate,
+    SkipUpdate,
     Update,
     ColorPicker,
     Quit,
@@ -323,6 +341,16 @@ pub struct Hit {
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
+}
+
+/// One occurrence in the selected day's calendar. Local events can be deleted by index.
+pub struct AgendaItem<'a> {
+    pub start: i64,
+    pub end: i64,
+    pub title: &'a str,
+    pub place: &'a str,
+    pub own: Option<usize>,
+    pub link: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -363,24 +391,42 @@ pub struct Update {
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
+    pub memory: Memory,
+    /// A matching, signed MSI is already on disk.
+    pub cached: bool,
+    pub installable: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {
     #[default]
     Rest,
-    Looking,
-    Fetching(f32),
+    Looking {
+        manual: bool,
+    },
+    Fetching {
+        progress: f32,
+        install: bool,
+    },
     /// In place; this copy is about to end.
     Ready,
     Failed(String),
 }
 impl Update {
     /// A version newer than this one.
-    pub fn newer(&self) -> Option<&Release> {
+    pub fn available(&self) -> Option<&Release> {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
+    pub fn newer(&self) -> Option<&Release> {
+        self.available().filter(|r| Some(r.version) != Version::parse(&self.memory.skipped))
+    }
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
+        matches!(self.stage, Stage::Looking { .. } | Stage::Fetching { .. } | Stage::Ready)
+    }
+    /// Reopening the panel must not reinstate an earlier click on Update now.
+    pub fn defer_install(&mut self) {
+        if let Stage::Fetching { install, .. } = &mut self.stage {
+            *install = false;
+        }
     }
 }
 
@@ -425,6 +471,27 @@ pub enum Pill {
     Media,
     Next(usize),
     Idle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    NoBar,
+    Off,
+    AutoHide,
+    WindowsBar,
+    WaitingExplorer,
+    Pending,
+    Overlap,
+    Reserved,
+}
+
+#[derive(Default)]
+pub struct Diagnostics {
+    pub startup_blocked: bool,
+    pub screens: Vec<(u32, bool, Reservation)>,
+    pub demand: smooth_core::sampling::Demand,
+    pub watches_devices: bool,
+    pub game: bool,
 }
 
 pub struct State {
@@ -476,12 +543,15 @@ pub struct State {
     pub keyboards: os::keyboard::Keyboards,
 
     pub stats: os::stats::Stats,
+    pub sampled: BTreeMap<Island, i64>,
     pub cpu: VecDeque<f32>,
+    pub gpu: smooth_core::gpu::Past,
     pub ram: VecDeque<f32>,
     pub cpu_hot: bool,
     pub ram_hot: bool,
     pub adapters: Vec<(u32, String)>,
     pub traffic: VecDeque<(f32, f32)>,
+    pub net_hist: Vec<VecDeque<(f32, f32)>>,
     pub disk_hist: Vec<VecDeque<f32>>,
     pub gpu_hist: Vec<GpuHist>,
     pub top: Vec<os::stats::Process>,
@@ -491,6 +561,8 @@ pub struct State {
     pub tasks_selected: u32,
     pub tasks_open: bool,
     pub tasks_offset: (f32, f32),
+    pub tasks_size: Option<(f32, f32)>,
+    pub tasks_maximized: bool,
     pub sys_info: os::stats::SystemInfo,
     pub startup: Vec<os::stats::StartupItem>,
     pub tasks_startup_sel: Option<String>,
@@ -518,7 +590,7 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub claude: crate::install::Claude,
     pub antigravity: crate::antigravity::Source,
-    pub found: crate::jobs::Found,
+    pub readings: crate::quota::Readings,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -537,9 +609,12 @@ pub struct State {
     pub field: Option<Field>,
     /// The source and current destination of a move in Settings. Only a drop changes the file.
     pub arranging: Option<(Island, Island)>,
+    pub start: crate::start::Panel,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
+    pub qr: Option<(u64, smooth_core::qr::Code)>,
+    pub reading_image: bool,
     pub sort: Sort,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
@@ -552,6 +627,7 @@ pub struct State {
     /// The main one of the screens with a bar.
     pub main: isize,
     pub autostart: bool,
+    pub diagnostics: Diagnostics,
 }
 
 impl State {
@@ -601,12 +677,15 @@ impl State {
             in_use: Default::default(),
             keyboards: Default::default(),
             stats: Default::default(),
+            sampled: BTreeMap::new(),
             cpu: Default::default(),
+            gpu: Default::default(),
             ram: Default::default(),
             cpu_hot: false,
             ram_hot: false,
             adapters: vec![],
             traffic: Default::default(),
+            net_hist: vec![],
             disk_hist: vec![],
             gpu_hist: vec![],
             top: vec![],
@@ -616,6 +695,8 @@ impl State {
             tasks_selected: 0,
             tasks_open: false,
             tasks_offset: (0.0, 0.0),
+            tasks_size: None,
+            tasks_maximized: false,
             sys_info: Default::default(),
             startup: vec![],
             tasks_startup_sel: None,
@@ -639,7 +720,7 @@ impl State {
             accounts: vec![],
             claude: Default::default(),
             antigravity: Default::default(),
-            found: Default::default(),
+            readings: Default::default(),
             github: vec![],
             update: Update::default(),
             wallpaper: None,
@@ -654,8 +735,11 @@ impl State {
             ime: String::new(),
             field: None,
             arranging: None,
+            start: Default::default(),
             results: vec![],
             clips: vec![],
+            qr: None,
+            reading_image: false,
             sort: Sort::All,
             selected: 0,
             screen_day: 0,
@@ -665,6 +749,7 @@ impl State {
             monitor: 0,
             main: 0,
             autostart: false,
+            diagnostics: Default::default(),
         }
     }
     pub fn tray_icons(&self, width: f32) -> smooth_core::tray::Icons {
@@ -679,6 +764,12 @@ impl State {
     }
     pub fn quiet(&self) -> bool {
         self.cfg.alerts.do_not_disturb || self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+    }
+    pub fn low_power(&self) -> bool {
+        self.battery.is_some_and(|b| !b.plugged && (b.saver || b.percent <= 20))
+    }
+    pub fn update_notifications(&self) -> bool {
+        self.cfg.general.update_notifications && self.cfg.bar.home_tile.popups_enabled() && !self.cfg.context.presentation && !self.quiet()
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -816,6 +907,13 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    pub fn project(&self, rules: &smooth_core::config::Grouping) -> (smooth_core::groups::Groups, Vec<smooth_core::groups::Window<'_>>) {
+        let apps: Vec<_> = self.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let catalog = smooth_core::groups::Catalog { apps: &apps, shortcuts: &self.shortcuts, rules };
+        let windows: Vec<_> = self.wins.iter().map(|w| smooth_core::groups::Window { handle: w.hwnd, aumid: &w.aumid, exe: &w.exe }).collect();
+        let groups = catalog.project(self.pins(), &windows, &self.groups);
+        (groups, windows)
+    }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
@@ -862,6 +960,93 @@ impl State {
         let local = self.own_only(monitor);
         self.wins.iter().filter(|w| (!local || w.monitor == monitor) && self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
     }
+    pub fn apply_sample(&mut self, sample: crate::jobs::Sample) {
+        let crate::jobs::Sample { read, stats, top, adapters, .. } = sample;
+        let now = os::util::now();
+        let widgets = &self.cfg.bar.widgets;
+        let trigger = |active: bool, load: f32, limit: u8| load * 100.0 >= limit as f32 - if active { 3.0 } else { 0.0 };
+        fn push<T>(history: &mut VecDeque<T>, value: T) {
+            history.push_back(value);
+            if history.len() > 60 {
+                history.pop_front();
+            }
+        }
+        if read.cpu {
+            self.sampled.insert(Island::Cpu, now);
+            self.stats.cpu = stats.cpu;
+            push(&mut self.cpu, stats.cpu);
+            self.cpu_hot = trigger(self.cpu_hot, stats.cpu, widgets.cpu_threshold);
+        }
+        if read.gpu {
+            self.gpu.next(stats.gpus.iter().map(|card| (card.id, card.load)), 60);
+            if stats.gpus.is_empty() {
+                self.sampled.remove(&Island::Gpu);
+            } else {
+                self.sampled.insert(Island::Gpu, now);
+            }
+            self.stats.gpus = stats.gpus;
+        }
+        if read.gpu || read.activity {
+            if self.gpu_hist.len() != self.sys_info.gpus.len() {
+                self.gpu_hist.resize_with(self.sys_info.gpus.len(), Default::default);
+            }
+            for (i, gpu) in self.sys_info.gpus.iter().enumerate() {
+                let live = stats.gpu_live.iter().find(|g| g.name == gpu.name);
+                let gh = &mut self.gpu_hist[i];
+                push(&mut gh.eng_3d, live.map_or(0.0, |g| g.eng_3d.clamp(0.0, 1.0)));
+                push(&mut gh.eng_copy, live.map_or(0.0, |g| g.eng_copy.clamp(0.0, 1.0)));
+                push(&mut gh.eng_decode, live.map_or(0.0, |g| g.eng_decode.clamp(0.0, 1.0)));
+                push(&mut gh.eng_encode, live.map_or(0.0, |g| g.eng_encode.clamp(0.0, 1.0)));
+                push(&mut gh.eng_vproc, live.map_or(0.0, |g| g.eng_vproc.clamp(0.0, 1.0)));
+                let ded_f = if gpu.dedicated_vram > 0 { live.map_or(0, |g| g.dedicated_used) as f32 / gpu.dedicated_vram as f32 } else { 0.0 };
+                let sh_f = if gpu.shared_mem > 0 { live.map_or(0, |g| g.shared_used) as f32 / gpu.shared_mem as f32 } else { 0.0 };
+                push(&mut gh.ded_mem, ded_f.clamp(0.0, 1.0));
+                push(&mut gh.shared_mem, sh_f.clamp(0.0, 1.0));
+            }
+            self.stats.gpu_live = stats.gpu_live;
+        }
+        if read.memory {
+            self.sampled.insert(Island::Memory, now);
+            self.stats.mem_used = stats.mem_used;
+            self.stats.mem_total = stats.mem_total;
+            self.stats.perf = stats.perf;
+            let load = stats.mem_used as f32 / stats.mem_total.max(1) as f32;
+            push(&mut self.ram, load);
+            self.ram_hot = trigger(self.ram_hot, load, widgets.memory_threshold);
+        }
+        if read.network {
+            self.sampled.insert(Island::Network, now);
+            self.stats.down = stats.down;
+            self.stats.up = stats.up;
+            push(&mut self.traffic, (stats.down as f32, stats.up as f32));
+            if self.net_hist.len() != stats.nets.len() {
+                self.net_hist.resize_with(stats.nets.len(), std::collections::VecDeque::new);
+            }
+            for (i, n) in stats.nets.iter().enumerate() {
+                push(&mut self.net_hist[i], (n.down as f32, n.up as f32));
+            }
+            self.stats.nets = stats.nets;
+        }
+        if read.capacity {
+            self.sampled.insert(Island::Disk, now);
+        }
+        if read.capacity || read.activity {
+            if self.disk_hist.len() != stats.disks.len() {
+                self.disk_hist.resize_with(stats.disks.len(), std::collections::VecDeque::new);
+            }
+            for (i, d) in stats.disks.iter().enumerate() {
+                push(&mut self.disk_hist[i], d.busy.clamp(0.0, 1.0));
+            }
+            self.stats.disks = stats.disks;
+        }
+        if let Some(processes) = top {
+            self.top = processes;
+        }
+        if let Some(interfaces) = adapters {
+            self.adapters = interfaces;
+        }
+    }
+
     pub fn disk(&self) -> Option<&os::stats::Disk> {
         match self.cfg.bar.widgets.drive.chars().next() {
             None => self.stats.disks.first(),
@@ -879,13 +1064,19 @@ impl State {
         (down / samples as f64, up / samples as f64)
     }
 
-    pub fn cluster_ai(&self) -> bool {
-        self.cfg.bar.resource_cluster && self.cfg.bar.resource_shows(Island::Ai) && self.widget_ready(Island::Ai)
+    pub fn metric_on(&self, monitor: isize, i: Island) -> bool {
+        self.cfg.bar.metric_on(i, self.display(monitor))
     }
-    pub fn widget_ready(&self, i: Island) -> bool {
+
+    pub fn cluster_ai(&self, monitor: isize) -> bool {
+        self.cfg.bar.resource_cluster && self.metric_on(monitor, Island::Ai) && self.widget_ready(monitor, Island::Ai)
+    }
+    pub fn widget_ready(&self, monitor: isize, i: Island) -> bool {
         let prefs = &self.cfg.bar.widgets;
         match i {
-            Island::Memory if self.cfg.bar.resource_cluster => [Island::Cpu, Island::Memory, Island::Disk, Island::Network].iter().any(|&i| self.cfg.bar.resource_shows(i)) || self.cluster_ai(),
+            Island::Memory if self.cfg.bar.resource_cluster => {
+                [Island::Cpu, Island::Memory, Island::Gpu, Island::Disk, Island::Network].iter().any(|&i| self.metric_on(monitor, i)) || self.cluster_ai(monitor)
+            }
             Island::Media => !self.cfg.context.presentation && self.track.as_ref().is_some_and(|t| t.playing || prefs.keep_paused),
             Island::Timer => self.timer.is_some() || prefs.keep_timer,
             Island::Disk => !prefs.hide_absent || self.disk().is_some(),
@@ -969,18 +1160,25 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    /// The calendar grid only needs a count, so it can skip allocating and sorting the day's list.
+    pub fn appointments(&self, day: Date) -> impl Iterator<Item = AgendaItem<'_>> {
         let (a, b) = (day.at(0), day.add(1).at(0));
-        let mut v: Vec<_> = self
-            .events
-            .iter()
-            .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
-            .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
-        v
+        let calendars = self.events.iter().filter(move |e| e.start < b && (e.start >= a || e.end > a)).map(move |e| AgendaItem {
+            start: if e.all_day { a } else { e.start },
+            end: if e.all_day { b } else { e.end },
+            title: &e.title,
+            place: &e.place,
+            own: None,
+            link: e.link.as_deref(),
+        });
+        let own =
+            self.own.iter().enumerate().filter(move |(_, e)| (a..b).contains(&e.start)).map(|(i, e)| AgendaItem { start: e.start, end: e.start, title: &e.title, place: "", own: Some(i), link: None });
+        calendars.chain(own)
+    }
+    pub fn agenda(&self, day: Date) -> Vec<AgendaItem<'_>> {
+        let mut items: Vec<_> = self.appointments(day).collect();
+        items.sort_by(|a, b| a.start.cmp(&b.start).then(a.title.cmp(b.title)));
+        items
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
@@ -990,6 +1188,62 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_download_can_be_deferred_and_skipping_only_hides_one_version() {
+        let mut update = Update::default();
+        let version = Version(Version::own().0 + 1, 0, 0);
+        update.release = Some(Release { version, notes: vec![], url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() });
+        assert!(update.newer().is_some());
+        update.memory.skipped = version.to_string();
+        assert!(update.available().is_some() && update.newer().is_none());
+        update.release.as_mut().unwrap().version.2 += 1;
+        assert!(update.newer().is_some());
+        update.stage = Stage::Fetching { progress: 0.3, install: true };
+        update.defer_install();
+        assert!(update.busy());
+        assert_eq!(update.stage, Stage::Fetching { progress: 0.3, install: false });
+    }
+
+    #[test]
+    fn low_battery_saver_and_muted_notifications_are_respected() {
+        let mut st = State::new(Config::default(), os::util::system_look());
+        let b = os::power::Battery { percent: 20, plugged: false, charging: false, saver: false, minutes: None };
+        st.battery = Some(b);
+        assert!(st.low_power());
+        st.battery = Some(os::power::Battery { percent: 62, saver: true, ..b });
+        assert!(st.low_power());
+        st.battery = Some(os::power::Battery { plugged: true, ..b });
+        assert!(!st.low_power());
+        assert!(st.update_notifications());
+        st.cfg.general.update_notifications = false;
+        assert!(!st.update_notifications());
+        st.cfg.general.update_notifications = true;
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(!st.update_notifications());
+        st.cfg.alerts.do_not_disturb = false;
+        st.cfg.context.presentation = true;
+        assert!(!st.update_notifications());
+    }
+
+    #[test]
+    fn a_partial_sample_preserves_inactive_graphs_and_thresholds() {
+        use smooth_core::sampling::Demand;
+        let mut st = State::new(Config::default(), os::util::system_look());
+        let sample = |read: Demand, stats| crate::jobs::Sample { epoch: 0, read, stats, top: None, adapters: None };
+        let stats = os::stats::Stats { cpu: 1.0, mem_used: 99, mem_total: 100, ..Default::default() };
+        st.apply_sample(sample(Demand { cpu: true, memory: true, ..Default::default() }, stats));
+        for i in 1..=65 {
+            st.apply_sample(sample(Demand { network: true, ..Default::default() }, os::stats::Stats { down: f64::from(i), ..Default::default() }));
+        }
+        assert_eq!(st.cpu.len(), 1);
+        assert_eq!(st.ram.len(), 1);
+        assert!(st.cpu_hot && st.ram_hot);
+        assert_eq!((st.stats.cpu, st.stats.mem_used), (1.0, 99));
+        assert_eq!(st.traffic.len(), 60);
+        assert_eq!(st.traffic.front(), Some(&(6.0, 0.0)));
+        assert!(!st.sampled.contains_key(&Island::Disk));
+    }
 
     #[test]
     fn popups_off_keeps_home_stable_in_every_display_mode() {
@@ -1002,7 +1256,7 @@ mod tests {
             st.volume_until = Some(until);
             st.shot = Some(Shot { id: 1, until, away: false });
             st.toast = Some(Toast {
-                note: os::notify::Note { id: 2, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: String::new(), at: 0, face: None, link: None },
+                note: os::notify::Note { id: 2, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: String::new(), at: 0, ..Default::default() },
                 until: until - Duration::from_secs(1),
                 to: To::Sender,
             });
@@ -1058,11 +1312,16 @@ mod tests {
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, link: None }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
-            assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
+            assert_eq!((v.len(), v[0].start, v[0].end), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+        st.own.push(OwnEvent { title: "Dentist".into(), start: d.at(540) });
+        st.events[0].link = Some("https://meet.google.com/abc".into());
+        let items = st.agenda(d);
+        assert_eq!(items[0].link, Some("https://meet.google.com/abc"));
+        assert_eq!((items[1].own, items[1].link), (Some(0), None));
     }
 }

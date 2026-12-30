@@ -10,6 +10,13 @@ pub fn set_language(lang: Lang) {
     LANGUAGE.store(lang as u8, Ordering::Relaxed);
 }
 
+pub fn language_code() -> &'static str {
+    match language() {
+        Lang::Vi => "vi",
+        Lang::Pl => "pl",
+        _ => "en",
+    }
+}
 pub fn language() -> Lang {
     Lang::ALL[LANGUAGE.load(Ordering::Relaxed) as usize]
 }

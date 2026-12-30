@@ -1,6 +1,20 @@
 //! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" / "Khám răng ngày mai 15:30" → a title, a day and maybe a time.
 use crate::date::Date;
 
+/// Normalize full-width digits and mathematical operators for search.
+pub(crate) fn narrow(text: &str) -> String {
+    let one = |c: char| match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        '\u{3000}' => ' ',
+        '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' => (b'0' + (c as u32 & 15) as u8) as char,
+        '\u{66b}' => '.',
+        '،' => ',',
+        '؛' => ';',
+        c => c,
+    };
+    text.chars().map(one).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub title: String,

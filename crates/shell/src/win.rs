@@ -34,6 +34,7 @@ pub enum Ev {
     Lost,
     Wheel(isize, i32, i32, i32),
     Pan(isize, Pan),
+    StartTouch(isize, Touch, i32, i32),
     Key(u16),
     Shortcut(u8),
     Char(char),
@@ -73,6 +74,14 @@ pub enum Call {
     Quit = 2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
 /// A native pan continues to report screen positions while coasting, even outside the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pan {
@@ -105,12 +114,55 @@ thread_local! {
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static PAN_AREA: Cell<Option<PanArea>> = const { Cell::new(None) };
+    static START_AREA: Cell<Option<(isize, Rect)>> = const { Cell::new(None) };
+    static START_CONTACT: Cell<Option<(isize, u32)>> = const { Cell::new(None) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
 }
 
 /// Windows asks synchronously, before deciding whether a touch is a click, a drag or a pan.
 pub fn set_pan_area(area: Option<PanArea>) {
     PAN_AREA.set(area);
+}
+
+pub fn set_start_area(area: Option<(isize, Rect)>) {
+    START_AREA.set(area);
+}
+
+/// Take only a primary finger starting on the pin grid. Windows still handles
+/// pen input and the native pan gesture on every other list.
+unsafe fn start_touch(h: HWND, message: u32, w: WPARAM, x: i32, y: i32) -> bool {
+    let window = id(h);
+    let pointer = (w.0 & 0xffff) as u32;
+    let flags = (w.0 >> 16) as u32;
+    let contact = (window, pointer);
+    if message == WM_POINTERDOWN {
+        if flags & POINTER_MESSAGE_FLAG_PRIMARY == 0 || !START_AREA.get().is_some_and(|(win, r)| win == window && r.contains(x as f32, y as f32)) {
+            return false;
+        }
+        let mut kind = POINTER_INPUT_TYPE::default();
+        if windows::Win32::UI::Input::Pointer::GetPointerType(pointer, &mut kind).is_err() || kind != PT_TOUCH {
+            return false;
+        }
+        START_CONTACT.set(Some(contact));
+    }
+    if START_CONTACT.get() != Some(contact) {
+        return false;
+    }
+    let mut at = POINT { x, y };
+    let phase = if message == WM_POINTERCAPTURECHANGED || flags & POINTER_MESSAGE_FLAG_CANCELED != 0 || !ScreenToClient(h, &mut at).as_bool() {
+        Touch::Cancel
+    } else {
+        match message {
+            WM_POINTERDOWN => Touch::Down,
+            WM_POINTERUP => Touch::Up,
+            _ => Touch::Move,
+        }
+    };
+    if matches!(phase, Touch::Up | Touch::Cancel) {
+        START_CONTACT.set(None);
+    }
+    push(Ev::StartTouch(window, phase, at.x, at.y));
+    true
 }
 
 fn pan_config(window: isize, at: POINTS) -> GESTURECONFIG {
@@ -198,6 +250,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_RBUTTONUP => push(Ev::Release(me, Button::Right, x, y)),
             WM_MBUTTONUP => push(Ev::Release(me, Button::Middle, x, y)),
             WM_CAPTURECHANGED => push(Ev::Lost),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+                if !start_touch(h, m, w, x, y) {
+                    return DefWindowProcW(h, m, w, l);
+                }
+            }
             WM_MOUSEWHEEL => {
                 let mut p = POINT { x, y };
                 let _ = ScreenToClient(h, &mut p);

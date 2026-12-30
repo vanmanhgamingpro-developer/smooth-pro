@@ -34,7 +34,7 @@ pub(super) fn rows(l: &mut List) {
     }
     l.section(tr("Where the numbers come from"));
     sources(l);
-    match st.found.t3 {
+    match st.readings.get(&crate::quota::Source::T3).and_then(|r| r.plans.as_ref()).map(Vec::len) {
         Some(n) => {
             let sub = format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]));
             l.toggle("T3 Code", &sub, cfg.ai.t3, |c| c.ai.t3 ^= true)
@@ -60,7 +60,7 @@ pub(super) fn rows(l: &mut List) {
     l.section(tr("Limit display"));
     l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
     l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
-    l.toggle(tr("Show this island"), "", cfg.bar.shows(Island::Ai), |c| c.bar.toggle_widget(Island::Ai));
+    l.toggle(tr("Show this island"), "", cfg.bar.resource_shows(Island::Ai), |c| c.bar.toggle_resource(Island::Ai));
     if matches!(cfg.ai.detail, Detail::Numbers | Detail::Names) {
         l.toggle(tr("Time until reset"), "", cfg.bar.widgets.reset_time, |c| c.bar.widgets.reset_time ^= true);
     }
@@ -68,11 +68,11 @@ pub(super) fn rows(l: &mut List) {
     l.section(tr("Notifications"));
     l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
     l.section(tr("Other sources"));
-    for (i, s) in cfg.ai.sources.iter().enumerate() {
+    for s in &cfg.ai.sources {
         let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
-        let sub = match st.found.own.get(i) {
+        let sub = match st.readings.get(&crate::quota::Source::Custom(s.clone())).and_then(|r| r.plans.as_ref()).map(Vec::len) {
             Some(0) => tr("No limits in there").to_string(),
-            Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]),
+            Some(n) => plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]),
             None => String::new(),
         };
         let gone = s.clone();

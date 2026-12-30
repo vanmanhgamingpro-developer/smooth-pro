@@ -53,6 +53,7 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity, Used }
 );
+choice!(GpuShows { Load, Memory, Temperature });
 choice!(Gauge { Auto, Text, Ring, Chart, Combined });
 choice!(Rate { Auto, Kilobytes, Megabits });
 choice!(DayLabel { System, Short, Weekday, Iso, None });
@@ -114,6 +115,7 @@ pub enum Island {
     Apps,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Bluetooth,
@@ -127,12 +129,19 @@ pub enum Island {
 }
 
 impl Island {
+    pub const RESOURCES: [Self; 6] = [Self::Cpu, Self::Memory, Self::Gpu, Self::Disk, Self::Network, Self::Ai];
+
+    pub fn resource(self) -> bool {
+        Self::RESOURCES.contains(&self)
+    }
+
     pub const ALL: &'static [Island] = &[
         Island::Status,
         Island::Pill,
         Island::Apps,
         Island::Memory,
         Island::Cpu,
+        Island::Gpu,
         Island::Disk,
         Island::Network,
         Island::Bluetooth,
@@ -169,7 +178,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
-    /// Per-device Bluetooth presentation overrides, keyed by the Windows device name.
+    /// Per-device overrides. Names from older files migrate when a unique device is found.
     pub bluetooth: BluetoothCfg,
 }
 
@@ -184,11 +193,12 @@ pub struct BluetoothCfg {
 pub struct BluetoothOverride {
     pub icon: BluetoothIcon,
     pub label: String,
+    pub pinned: bool,
 }
 
 impl Default for BluetoothOverride {
     fn default() -> Self {
-        Self { icon: BluetoothIcon::Auto, label: String::new() }
+        Self { icon: BluetoothIcon::Auto, label: String::new(), pinned: false }
     }
 }
 
@@ -211,6 +221,9 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    pub update_notifications: bool,
+    /// Cache a verified MSI. Installing always needs a separate user action.
+    pub download_updates: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,8 +260,11 @@ pub struct Bar {
     pub grouping: Grouping,
     pub buttons: AppButtons,
     pub compact_widgets: bool,
-    /// Show CPU, RAM, Disk, Network and AI usage together in one compact tile.
+    /// Show CPU, RAM, GPU, Disk, Network and AI usage together in one compact tile.
     pub resource_cluster: bool,
+    /// The grouped layout has its own slot. The flat order still holds each metric's
+    /// position and hidden_widgets records the user's selection in both modes.
+    pub cluster: Option<Cluster>,
     pub lock_order: bool,
     /// Includes widgets switched off after arranging them, so they return to their slots.
     pub order: Vec<Island>,
@@ -271,9 +287,22 @@ pub struct Bar {
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    pub start_pins: Option<Vec<String>>,
+    /// None follows the taskbar. An empty layout is an explicit choice.
+    pub start_pins: Option<crate::start::Pins>,
+    /// Executable paths let a returning shortcut recover its place after its id changes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub start_targets: BTreeMap<String, String>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cluster {
+    order: Vec<Island>,
+    anchor: Option<Alignment>,
+    locked: bool,
+    hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -326,7 +355,24 @@ impl Default for Geometry {
     }
 }
 
+fn anchor_rank(side: Alignment, pinned: bool) -> u8 {
+    match (pinned, side) {
+        (true, _) => 3,
+        (_, Alignment::Left) => 0,
+        (_, Alignment::Center) => 1,
+        (_, Alignment::Right) => 2,
+    }
+}
+
 impl Geometry {
+    /// Stable within each side, with pinned Windows controls after the right-hand widgets.
+    pub fn sort_by_anchor(&self, order: &mut [Island], alignment: Alignment, pin_tray: bool) {
+        if self.anchors.is_empty() {
+            return;
+        }
+        order.sort_by_key(|i| anchor_rank(self.anchors.get(i).copied().unwrap_or(alignment), pin_tray && i.system()));
+    }
+
     pub fn repair(&mut self) {
         self.height = self.height.clamp(32, 72);
         self.margin = self.margin.min(40);
@@ -356,6 +402,8 @@ pub struct Widgets {
     pub quiet_kb: u16,
     pub interval: u8,
     pub cpu: Gauge,
+    pub gpu: GpuShows,
+    pub graphics_card: String,
     pub memory: Gauge,
     pub cpu_threshold: u8,
     pub memory_threshold: u8,
@@ -387,6 +435,8 @@ impl Default for Widgets {
             quiet_kb: 0,
             interval: 2,
             cpu: Gauge::Auto,
+            gpu: GpuShows::Load,
+            graphics_card: String::new(),
             memory: Gauge::Auto,
             cpu_threshold: 80,
             memory_threshold: 80,
@@ -568,37 +618,160 @@ impl Bar {
     pub fn app_pad(&self) -> f32 {
         2.0 * self.geometry.padding as f32 + self.start_slot()
     }
+    // Memory is the existing surface used to draw the grouped tile. Resolve it
+    // before touching the user's separate RAM slot or its individual switch.
+    pub fn is_cluster(&self, i: Island) -> bool {
+        self.resource_cluster && i == Island::Memory
+    }
+
+    fn first_resource(&self) -> Island {
+        self.order.iter().copied().find(|&i| self.resource_shows(i)).or_else(|| self.order.iter().copied().find(|i| i.resource())).unwrap_or(Island::Memory)
+    }
+
+    fn active_order(&self) -> Vec<Island> {
+        let mut order = self.order.clone();
+        Self::ensure_tray(&mut order);
+        if !self.resource_cluster {
+            return order;
+        }
+        let first = self.first_resource();
+        order.retain(|&i| !i.resource() || i == first);
+        if let Some(slot) = order.iter_mut().find(|i| i.resource()) {
+            *slot = Island::Memory;
+        } else {
+            Self::insert_widget(&mut order, Island::Memory);
+        }
+        let Some(cluster) = &self.cluster else { return order };
+        let mut grouped = Vec::with_capacity(order.len());
+        for &i in &cluster.order {
+            if order.contains(&i) && !grouped.contains(&i) {
+                grouped.push(i);
+            }
+        }
+        // Newly enabled widgets may have no grouped slot yet.
+        for i in order {
+            if !grouped.contains(&i) {
+                Self::insert_widget(&mut grouped, i);
+            }
+        }
+        grouped
+    }
+
+    fn edit_cluster(&mut self) -> &mut Cluster {
+        if self.cluster.is_none() {
+            self.cluster =
+                Some(Cluster { order: self.active_order(), anchor: self.geometry.anchors.get(&self.first_resource()).copied(), locked: self.geometry.locked.contains(&Island::Memory), hidden: false });
+        }
+        self.cluster.as_mut().unwrap()
+    }
+
     pub fn locked(&self, i: Island) -> bool {
+        if self.is_cluster(i) {
+            if let Some(cluster) = &self.cluster {
+                return cluster.locked;
+            }
+        }
         self.geometry.locked.contains(&i)
     }
 
+    pub fn toggle_lock(&mut self, i: Island) {
+        if self.is_cluster(i) {
+            self.edit_cluster().locked ^= true;
+        } else if self.locked(i) {
+            self.geometry.locked.retain(|&v| v != i);
+        } else {
+            self.geometry.locked.push(i);
+        }
+    }
+
+    pub fn anchor(&self, i: Island) -> Option<Alignment> {
+        if self.is_cluster(i) {
+            return self.cluster.as_ref().map_or_else(|| self.geometry.anchors.get(&self.first_resource()).copied(), |c| c.anchor);
+        }
+        self.geometry.anchors.get(&i).copied()
+    }
+
+    pub fn set_anchor(&mut self, i: Island, side: Option<Alignment>) {
+        if self.is_cluster(i) {
+            self.edit_cluster().anchor = side;
+        } else if let Some(side) = side {
+            self.geometry.anchors.insert(i, side);
+        } else {
+            self.geometry.anchors.remove(&i);
+        }
+    }
+
+    pub fn reset_anchors(&mut self) {
+        self.geometry.anchors.clear();
+        if let Some(cluster) = &mut self.cluster {
+            cluster.anchor = None;
+        }
+    }
+
+    pub fn has_anchors(&self) -> bool {
+        !self.geometry.anchors.is_empty() || self.resource_cluster && self.anchor(Island::Memory).is_some()
+    }
+
+    pub fn sort_by_anchor(&self, order: &mut [Island], alignment: Alignment, pin_tray: bool) {
+        if !self.resource_cluster {
+            self.geometry.sort_by_anchor(order, alignment, pin_tray);
+        } else if self.has_anchors() {
+            order.sort_by_key(|&i| anchor_rank(self.anchor(i).unwrap_or(alignment), pin_tray && i.system()));
+        }
+    }
+
     pub fn shows(&self, i: Island) -> bool {
-        if self.resource_cluster && i == Island::Memory {
-            return [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai].iter().any(|w| self.resource_shows(*w));
+        self.shows_on(i, None)
+    }
+
+    pub fn cluster_hidden(&self) -> bool {
+        self.resource_cluster && self.cluster.as_ref().is_some_and(|c| c.hidden)
+    }
+
+    pub fn shows_on(&self, i: Island, display: Option<&crate::context::Display>) -> bool {
+        if self.is_cluster(i) {
+            return Island::RESOURCES.into_iter().any(|m| self.metric_on(m, display));
         }
-        if self.resource_cluster && [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai].contains(&i) {
-            return self.resource_shows(i);
+        if self.resource_cluster && i.resource() {
+            return self.metric_on(i, display);
         }
+        display.and_then(|d| d.enabled.get(&i)).copied().unwrap_or_else(|| i == Island::Tray || self.selected(i))
+    }
+
+    fn selected(&self, i: Island) -> bool {
         self.order.contains(&i) && !self.hidden_widgets.contains(&i)
     }
 
-    /// Whether one metric is visible inside the resource cluster.
+    /// Member switches remain editable even while the entire tile is hidden.
     pub fn resource_shows(&self, i: Island) -> bool {
-        matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Ai) && self.order.contains(&i) && !self.hidden_widgets.contains(&i)
+        i.resource() && self.selected(i)
     }
 
-    /// Toggle one metric without changing the visibility of the other cluster metrics.
-    pub fn toggle_resource(&mut self, i: Island) {
-        if !matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Ai) {
-            return;
-        }
-        if self.resource_shows(i) {
+    pub fn metric_on(&self, i: Island, display: Option<&crate::context::Display>) -> bool {
+        !self.cluster_hidden() && display.and_then(|d| d.enabled.get(&i)).copied().unwrap_or_else(|| self.resource_shows(i))
+    }
+
+    fn insert_widget(order: &mut Vec<Island>, i: Island) {
+        let at = order.iter().rposition(|w| !w.system()).map_or(0, |p| p + 1);
+        order.insert(at, i);
+    }
+
+    fn toggle_selection(&mut self, i: Island) {
+        if self.selected(i) {
             self.hidden_widgets.push(i);
         } else if self.order.contains(&i) {
             self.hidden_widgets.retain(|w| *w != i);
         } else {
-            let at = self.order.iter().rposition(|w| !w.system()).map_or(0, |p| p + 1);
-            self.order.insert(at, i);
+            Self::insert_widget(&mut self.order, i);
+        }
+    }
+
+    pub fn toggle_resource(&mut self, i: Island) {
+        if i.resource() {
+            if self.resource_cluster {
+                self.edit_cluster();
+            }
+            self.toggle_selection(i);
         }
     }
 
@@ -606,85 +779,99 @@ impl Bar {
         if i.fixed() || i.system() {
             return;
         }
-        if self.resource_cluster && i == Island::Memory {
-            let resources = [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai];
-            let visible = resources.iter().any(|w| self.resource_shows(*w));
-            if visible {
-                for w in resources {
-                    if self.order.contains(&w) && !self.hidden_widgets.contains(&w) {
-                        self.hidden_widgets.push(w);
-                    }
-                }
-            } else {
-                for w in resources {
-                    self.hidden_widgets.retain(|hidden| *hidden != w);
-                }
-            }
-            return;
-        }
-        if self.shows(i) {
-            self.hidden_widgets.push(i);
-        } else if self.order.contains(&i) {
-            self.hidden_widgets.retain(|w| *w != i);
+        if self.is_cluster(i) {
+            self.edit_cluster().hidden ^= true;
+        } else if i.resource() {
+            self.toggle_resource(i);
         } else {
-            // Keep a trailing clock and tray together when enabling a widget for the first time.
-            let at = self.order.iter().rposition(|w| !w.system()).map_or(0, |p| p + 1);
-            self.order.insert(at, i);
+            self.toggle_selection(i);
         }
     }
 
-    /// The same order is used by the bar, the drag preview and Settings.
     pub fn arranged(&self, pin_tray: bool) -> Vec<Island> {
-        let mut order: Vec<_> = self.order.iter().copied().filter(|i| !self.hidden_widgets.contains(i)).collect();
-        if self.resource_cluster {
-            use Island::*;
-            let resource = [Memory, Cpu, Disk, Network, Ai];
-            if resource.iter().any(|i| order.contains(i)) {
-                let at = order.iter().position(|i| resource.contains(i)).unwrap_or(0);
-                order.retain(|i| !resource.contains(i));
-                order.insert(at.min(order.len()), Memory);
+        self.arranged_on(pin_tray, None)
+    }
+
+    /// Apply per-screen overrides to the members before deciding whether to
+    /// create the grouped tile. The same sequence feeds the bar and its preview.
+    pub fn arranged_on(&self, pin_tray: bool, display: Option<&crate::context::Display>) -> Vec<Island> {
+        let mut order = self.active_order();
+        if let Some(display) = display {
+            for (&i, &enabled) in &display.enabled {
+                if enabled && !order.contains(&i) && !(self.resource_cluster && i.resource()) {
+                    Self::insert_widget(&mut order, i);
+                }
             }
         }
+        order.retain(|&i| self.shows_on(i, display));
         if pin_tray {
             order.retain(|i| !i.system());
-            order.extend([Island::Tray, Island::Status]);
-        } else if !order.contains(&Island::Tray) {
-            let at = order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-            order.insert(at, Island::Tray);
+            order.extend([Island::Tray, Island::Status].into_iter().filter(|&i| self.shows_on(i, display)));
         }
         order
     }
 
     /// Move by identity, even if a smaller monitor has omitted some widgets.
     pub fn move_to(&mut self, item: Island, target: Island) {
-        if item == target || self.locked(item) {
-            return;
+        self.move_on(item, target, false, self.alignment);
+    }
+
+    pub fn move_on(&mut self, item: Island, target: Island, pinned: bool, alignment: Alignment) {
+        let Some(destination) = self.move_slot(item, target, pinned, alignment) else { return };
+        let side = self.anchor(destination);
+        if self.anchor(item).unwrap_or(alignment) != side.unwrap_or(alignment) {
+            self.set_anchor(item, side);
         }
-        self.ensure_tray();
-        let index = |i| self.order.iter().position(|o| *o == i);
-        let (Some(from), Some(to)) = (index(item), index(target)) else { return };
+    }
+
+    /// Return the tile whose slot was actually reached, which can be past a locked target.
+    fn move_slot(&mut self, item: Island, target: Island, pin_tray: bool, alignment: Alignment) -> Option<Island> {
+        if item == target || self.locked(item) || pin_tray && (item.system() || target.system()) {
+            return None;
+        }
+        let mut order = self.active_order();
+        self.sort_by_anchor(&mut order, alignment, pin_tray);
+        let index = |i| order.iter().position(|o| *o == i);
+        let (from, to) = (index(item)?, index(target)?);
         // A locked tile stays in its slot. Moving across it swaps the nearest
         // movable slots, in either direction, including moves via the keyboard.
-        let slots: Vec<_> = self.order.iter().enumerate().filter_map(|(n, &i)| (!self.locked(i)).then_some(n)).collect();
-        let Some(start) = slots.iter().position(|&n| n == from) else { return };
-        let end = if from < to { slots.iter().position(|&n| n >= to) } else { slots.iter().rposition(|&n| n <= to) };
-        let Some(end) = end else { return };
+        let slots: Vec<_> = order.iter().enumerate().filter_map(|(n, &i)| (!self.locked(i) && !(pin_tray && i.system())).then_some(n)).collect();
+        let start = slots.iter().position(|&n| n == from)?;
+        let end = if from < to { slots.iter().position(|&n| n >= to) } else { slots.iter().rposition(|&n| n <= to) }?;
+        let destination = order[slots[end]];
         if start < end {
             for i in start..end {
-                self.order.swap(slots[i], slots[i + 1]);
+                order.swap(slots[i], slots[i + 1]);
             }
         } else {
             for i in (end..start).rev() {
-                self.order.swap(slots[i], slots[i + 1]);
+                order.swap(slots[i], slots[i + 1]);
             }
         }
+        if self.resource_cluster {
+            self.edit_cluster().order = order;
+        } else {
+            self.order = order;
+        }
+        Some(destination)
     }
 
     /// Restore relative positions without changing which widgets the user enabled.
     pub fn reset_order(&mut self) {
         use Island::*;
-        let default = [Disk, Network, Bluetooth, Memory, Cpu, Github, ScreenTime, Wallpaper, Media, Timer, Pill, Apps, Ai, Tray, Status];
-        self.order.sort_by_key(|i| default.iter().position(|d| d == i));
+        let default = if self.geometry.anchors.is_empty() {
+            [Disk, Network, Bluetooth, Memory, Cpu, Gpu, Github, ScreenTime, Wallpaper, Media, Timer, Pill, Apps, Ai, Tray, Status]
+        } else {
+            [Pill, Apps, Cpu, Memory, Gpu, Disk, Network, Bluetooth, Ai, Media, Github, ScreenTime, Wallpaper, Timer, Tray, Status]
+        };
+        let rank = |i: &Island| default.iter().position(|d| d == i);
+        if self.resource_cluster {
+            let mut order = self.active_order();
+            order.sort_by_key(rank);
+            self.edit_cluster().order = order;
+        } else {
+            self.order.sort_by_key(rank);
+        }
     }
 
     pub fn toggle_tray_pin(&mut self, key: &str) {
@@ -692,13 +879,13 @@ impl Bar {
             self.tray_pins.retain(|k| k != key);
         } else {
             self.tray_pins.push(key.to_owned());
-            self.ensure_tray();
+            Self::ensure_tray(&mut self.order);
         }
     }
-    fn ensure_tray(&mut self) {
-        if !self.order.contains(&Island::Tray) {
-            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-            self.order.insert(at, Island::Tray);
+    fn ensure_tray(order: &mut Vec<Island>) {
+        if !order.contains(&Island::Tray) {
+            let at = order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            order.insert(at, Island::Tray);
         }
     }
 }
@@ -791,6 +978,8 @@ impl Bar {
 #[serde(default)]
 pub struct Home {
     pub media: bool,
+    /// Empty follows the Windows media session. Session numbers are temporary.
+    pub media_source: String,
     pub timer: bool,
     pub stash: bool,
     pub todo: bool,
@@ -842,6 +1031,10 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Maximum number of unpinned text and file entries. Images have a separate allowance.
+    pub remember: usize,
+    /// Zero keeps entries until the history fills up.
+    pub forget_days: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -883,6 +1076,8 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            update_notifications: true,
+            download_updates: false,
         }
     }
 }
@@ -919,6 +1114,7 @@ impl Default for Bar {
             buttons: AppButtons::default(),
             compact_widgets: false,
             resource_cluster: false,
+            cluster: None,
             lock_order: false,
             order: vec![Disk, Memory, Cpu, Pill, Apps, Ai, Status],
             hidden_widgets: vec![],
@@ -936,13 +1132,14 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_targets: BTreeMap::new(),
             tray_pins: vec![],
         }
     }
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, media_source: String::new(), timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -962,7 +1159,7 @@ impl Default for Alerts {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, remember: crate::stash::Stash::OTHERS, forget_days: 0 }
     }
 }
 
@@ -995,6 +1192,56 @@ impl Ai {
     }
 }
 impl Config {
+    /// Seed a new profile once. The section defaults also fill missing keys in older
+    /// config files, so changing them would rearrange existing taskbars on upgrade.
+    pub fn first_run() -> Self {
+        use Island::*;
+        let mut cfg = Self::default();
+        let bar = &mut cfg.bar;
+        bar.alignment = Alignment::Left;
+        bar.home_tile.select(HomeMode::Icon);
+        bar.floating_panels = true;
+        bar.spacing = Bar::SPACING_MIN;
+        bar.geometry.height = 35;
+        bar.geometry.margin = 6;
+        bar.geometry.padding = 10;
+        bar.geometry.icon_gap = 12;
+        bar.geometry.start_size = 27;
+        bar.order = vec![Pill, Apps, Cpu, Memory, Disk, Network, Ai, Media, Tray, Status];
+        bar.hidden_widgets = vec![Disk];
+        for tile in [Cpu, Memory, Disk, Network, Ai, Media] {
+            bar.geometry.anchors.insert(tile, Alignment::Right);
+        }
+        bar.geometry.priority.insert(Media, Priority::Fold);
+        bar.widgets.cpu = Gauge::Ring;
+        bar.widgets.memory = Gauge::Ring;
+        bar.widgets.remaining = true;
+        bar.widgets.hide_ai = true;
+        bar.grouping.chrome = GroupMode::Profile;
+        bar.grouping.edge = GroupMode::Profile;
+        bar.grouping.brave = GroupMode::Profile;
+        cfg.ai.detail = Detail::Logos;
+        cfg.tray.align_right = true;
+        cfg.tray.bluetooth = true;
+        cfg.tray.buttons.sort_by_key(|button| *button != StatusItem::Bluetooth);
+        cfg.context.battery_calm = true;
+        cfg
+    }
+
+    pub fn shows_bluetooth_batteries(&self) -> bool {
+        self.tray.bluetooth || self.bar.shows(Island::Bluetooth)
+    }
+
+    /// Dropping across the gap joins the destination group. Changing only the
+    /// saved order would leave the tile on its original side of the taskbar.
+    pub fn move_tile(&mut self, item: Island, target: Island) {
+        self.move_tile_on(item, target, self.tray.align_right, self.bar.alignment);
+    }
+
+    pub fn move_tile_on(&mut self, item: Island, target: Island, pinned: bool, alignment: Alignment) {
+        self.bar.move_on(item, target, pinned, alignment);
+    }
+
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
         let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
@@ -1058,6 +1305,12 @@ impl Config {
         c
     }
     pub fn repair(&mut self) {
+        if let Some(pins) = &mut self.bar.start_pins {
+            pins.repair();
+            self.bar.start_targets.retain(|id, target| !target.is_empty() && pins.contains(id));
+        } else {
+            self.bar.start_targets.clear();
+        }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
@@ -1068,9 +1321,25 @@ impl Config {
         seen.clear();
         self.bar.hidden_widgets.retain(|i| !i.fixed() && !i.system() && self.bar.order.contains(i) && seen.insert(*i));
         self.bar.geometry.repair();
+        if !matches!(self.feeds.remember, 50 | 150 | 500) {
+            self.feeds.remember = crate::stash::Stash::OTHERS;
+        }
+        if !matches!(self.feeds.forget_days, 0 | 1 | 7 | 30) {
+            self.feeds.forget_days = 0;
+        }
         self.bar.home_tile.volume_ms = self.bar.home_tile.volume_ms.clamp(500, 8000);
         self.look.panel_ms = self.look.panel_ms.min(800);
         self.context.repair();
+        // A widget enabled on just one display needs a persistent, movable slot
+        // without becoming visible on the other displays.
+        for display in self.context.screens.values() {
+            for (&i, &on) in &display.enabled {
+                if on && !i.system() && !self.bar.order.contains(&i) {
+                    Bar::insert_widget(&mut self.bar.order, i);
+                    self.bar.hidden_widgets.push(i);
+                }
+            }
+        }
         let w = &mut self.bar.widgets;
         w.interval = w.interval.clamp(1, 10);
         w.average = w.average.clamp(1, 15);
@@ -1115,7 +1384,7 @@ impl Config {
             list.retain(|key| !key.is_empty() && seen.insert(key.clone()));
         }
         if !self.bar.tray_pins.is_empty() {
-            self.bar.ensure_tray();
+            Bar::ensure_tray(&mut self.bar.order);
         }
         self.look.surfaces.repair();
         self.look.recent.retain(|h| Color::parse(h).is_some());
@@ -1134,6 +1403,9 @@ impl Config {
         });
     }
     pub fn load(path: &Path) -> Config {
+        if matches!(path.try_exists(), Ok(false)) {
+            return Self::first_run();
+        }
         let Some(t) = crate::store::read(path) else { return Config::default() };
         if t.parse::<toml::Table>().is_err() {
             // A slip made by hand would otherwise be lost for good with the next change.
@@ -1164,6 +1436,75 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_clipboard_settings_keep_history_until_a_limit_is_chosen() {
+        let mut c = Config::parse("[feeds]\nclipboard = false");
+        assert!(!c.feeds.clipboard);
+        assert_eq!((c.feeds.remember, c.feeds.forget_days), (150, 0));
+        c.feeds.remember = 500;
+        c.feeds.forget_days = 7;
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).feeds, c.feeds);
+        let bad = Config::parse("[feeds]\nremember = 0\nforget_days = 4");
+        assert_eq!((bad.feeds.remember, bad.feeds.forget_days), (150, 0));
+    }
+
+    #[test]
+    fn only_a_missing_config_gets_the_first_run_layout() {
+        use Island::*;
+        let path = std::env::temp_dir().join(format!("smooth-first-run-{}.toml", std::process::id()));
+        let mut cfg = Config::load(&path);
+        assert!(cfg.general.replace_taskbar && cfg.bar.reserve_space && cfg.bar.hide == Hide::Never);
+        assert!(!cfg.general.welcomed && !cfg.general.start_with_windows && !cfg.ai.antigravity);
+        assert_eq!(cfg.bar.home_tile.mode, HomeMode::Icon);
+        assert_eq!(cfg.bar.arranged(cfg.tray.align_right), [Pill, Apps, Cpu, Memory, Network, Ai, Media, Tray, Status]);
+        assert!(cfg.bar.floating_panels && cfg.tray.align_right);
+        assert!(cfg.tray.bluetooth && !cfg.bar.shows(Bluetooth));
+        assert!(cfg.bar.widgets.hide_ai && cfg.ai.detail == Detail::Logos);
+        cfg.save(&path).unwrap();
+        assert_eq!(Config::load(&path), cfg);
+
+        // A user can customise the bar before finishing the welcome screens.
+        cfg.bar.reserve_space = false;
+        cfg.bar.geometry.anchors.clear();
+        cfg.bar.toggle_widget(Disk);
+        cfg.bar.toggle_widget(Network);
+        cfg.tray.bluetooth = false;
+        cfg.save(&path).unwrap();
+        assert_eq!(Config::load(&path), cfg);
+
+        std::fs::write(&path, "[bar]\nspacing = 12\nreserve_space = false").unwrap();
+        let old = Config::load(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(old.bar.spacing, 12);
+        assert!(!old.bar.reserve_space && !old.bar.floating_panels);
+        assert!(old.bar.shows(Disk) && !old.bar.shows(Network));
+        assert_eq!(old.bar.home_tile.mode, HomeMode::Greeting);
+    }
+
+    #[test]
+    fn moving_between_sides_persists_the_destination_and_respects_locked_slots() {
+        use Island::*;
+        let mut c = Config::first_run();
+        let initial = c.clone();
+        c.move_tile(Cpu, Apps);
+        assert_eq!(c.bar.order[..3], [Pill, Cpu, Apps]);
+        assert!(!c.bar.geometry.anchors.contains_key(&Cpu));
+        let mut c = Config::parse(&toml::to_string(&c).unwrap());
+        c.move_tile(Cpu, Memory);
+        assert_eq!(c.bar.order[..4], [Pill, Apps, Memory, Cpu]);
+        assert_eq!(c.bar.geometry.anchors[&Cpu], Alignment::Right);
+        c.bar.reset_order();
+        assert_eq!(c, initial);
+
+        c.bar.geometry.locked = vec![Pill, Media];
+        let locked = c.clone();
+        for (from, to) in [(Pill, Apps), (Cpu, Pill), (Apps, Media), (Cpu, Status), (Tray, Apps), (Cpu, Timer), (Bluetooth, Apps)] {
+            c.move_tile(from, to);
+            assert_eq!(c, locked);
+        }
+    }
+
     #[test]
     fn moving_over_a_locked_tile_works_in_both_directions() {
         use Island::*;
@@ -1215,6 +1556,17 @@ mod tests {
     }
 
     #[test]
+    fn updates_respect_an_existing_opt_out_and_default_to_notifications_only() {
+        let defaults = Config::default().general;
+        assert!(defaults.updates && defaults.update_notifications && !defaults.download_updates);
+        let mut old = Config::parse("[general]\nupdates = false");
+        assert!(!old.general.updates && old.general.update_notifications && !old.general.download_updates);
+        old.general.download_updates = true;
+        old.general.update_notifications = false;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&old).unwrap()).general, old.general);
+    }
+
+    #[test]
     fn startup_and_work_area_preferences_round_trip_across_versions() {
         let mut c = Config::parse("[general]\nreplace_taskbar=true\n[bar]\nhide='never'\nreserve_space=false");
         assert!(!c.general.start_with_windows);
@@ -1227,6 +1579,19 @@ mod tests {
             assert_eq!(restored.general.start_with_windows, on);
             assert_eq!(restored.bar.reserve_space, on);
             assert_eq!(restored.bar.hide, Hide::Never);
+        }
+    }
+
+    #[test]
+    fn preferred_player_is_automatic_on_upgrade_and_survives_a_restart() {
+        let mut cfg = Config::parse("[home]\nmedia = false");
+        assert!(!cfg.home.media);
+        assert!(cfg.home.media_source.is_empty());
+        for app in ["Spotify", "Microsoft.MicrosoftEdge_8wekyb3d8bbwe!MicrosoftEdge", ""] {
+            cfg.home.media_source = app.to_owned();
+            let restored = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+            assert_eq!(restored.home.media_source, app);
+            assert!(!restored.home.media);
         }
     }
 
@@ -1254,6 +1619,99 @@ mod tests {
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn every_resource_selection_survives_moving_hiding_and_reloading() {
+        use Island::*;
+        let resources = [Cpu, Memory, Disk, Network, Ai];
+        let mut counts = [0; 3];
+        for selected in 1..32 {
+            let mut cfg = Config::first_run();
+            cfg.bar.hidden_widgets = resources.iter().enumerate().filter_map(|(n, &i)| (selected & (1 << n) == 0).then_some(i)).collect();
+            let individual = cfg.bar.arranged(true);
+            let movable: Vec<_> = individual.iter().copied().filter(|i| resources.contains(i) || *i == Media).collect();
+            for pair in movable.windows(2) {
+                for (from, to) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+                    let mut moved = cfg.clone();
+                    moved.move_tile(from, to);
+                    moved.repair();
+                    let mut expected = individual.clone();
+                    let at = expected.iter().position(|&i| i == pair[0]).unwrap();
+                    expected.swap(at, at + 1);
+                    assert_eq!(moved.bar.arranged(true), expected);
+                    counts[0] += 1;
+                }
+            }
+            cfg.bar.resource_cluster = true;
+            for (from, to) in [(Memory, Media), (Media, Memory)] {
+                let mut moved = cfg.clone();
+                moved.move_tile(from, to);
+                moved.repair();
+                let mut read = Config::parse(&toml::to_string(&moved).unwrap());
+                assert_eq!(read.bar.arranged(true), [Pill, Apps, Media, Memory, Tray, Status], "selection {selected}, {from:?} to {to:?}");
+                read.bar.resource_cluster = false;
+                assert_eq!(read.bar.arranged(true), individual);
+                counts[1] += 1;
+            }
+            let chosen = resources.map(|i| cfg.bar.resource_shows(i));
+            cfg.bar.toggle_widget(Memory);
+            cfg.repair();
+            assert_eq!(cfg.bar.arranged(true), [Pill, Apps, Media, Tray, Status]);
+            let mut read = Config::parse(&toml::to_string(&cfg).unwrap());
+            read.bar.toggle_widget(Memory);
+            read.repair();
+            assert_eq!(resources.map(|i| read.bar.resource_shows(i)), chosen);
+            counts[2] += 1;
+        }
+        assert_eq!(counts, [160, 62, 31]);
+    }
+
+    #[test]
+    fn cluster_without_a_ram_entry_moves_and_locks_as_one_tile() {
+        use Island::*;
+        let mut cfg = Config::parse("[bar]\nresource_cluster = true\norder = ['pill', 'apps', 'cpu', 'media', 'status']");
+        assert_eq!(cfg.bar.arranged(false), [Pill, Apps, Memory, Media, Tray, Status]);
+        cfg.move_tile(Memory, Media);
+        assert_eq!(cfg.bar.arranged(false), [Pill, Apps, Media, Memory, Tray, Status]);
+        cfg.bar.toggle_resource(Cpu);
+        assert!(!cfg.bar.shows(Memory));
+        cfg.bar.toggle_resource(Ai);
+        assert_eq!(cfg.bar.arranged(false), [Pill, Apps, Media, Memory, Tray, Status]);
+        assert!(!cfg.bar.resource_shows(Memory));
+        cfg.bar.toggle_lock(Memory);
+        let locked = cfg.clone();
+        cfg.move_tile(Memory, Apps);
+        assert_eq!(cfg, locked);
+        cfg.bar.resource_cluster = false;
+        assert!(!cfg.bar.locked(Memory));
+    }
+
+    #[test]
+    fn cluster_uses_the_first_selected_anchor_and_display_specific_members() {
+        use Island::*;
+        let mut cfg = Config::first_run();
+        cfg.bar.resource_cluster = true;
+        cfg.bar.geometry.anchors.insert(Cpu, Alignment::Center);
+        assert_eq!(cfg.bar.anchor(Memory), Some(Alignment::Center));
+        cfg.bar.toggle_resource(Cpu);
+        assert_eq!(cfg.bar.anchor(Memory), Some(Alignment::Center));
+        cfg.move_tile(Memory, Apps);
+        assert_eq!(cfg.bar.anchor(Memory), None);
+        let display = cfg.context.screens.entry("side".into()).or_default();
+        display.enabled = [(Disk, true), (Network, false), (Memory, false), (Ai, false), (Bluetooth, true), (Tray, false)].into_iter().collect();
+        cfg.repair();
+        let screen = cfg.context.screens.get("side");
+        assert!(cfg.bar.metric_on(Disk, screen));
+        assert!(!cfg.bar.metric_on(Memory, screen));
+        assert_eq!(cfg.bar.arranged_on(true, screen), [Pill, Memory, Apps, Media, Bluetooth, Status]);
+        assert_eq!(cfg.bar.arranged(true), [Pill, Memory, Apps, Media, Tray, Status]);
+        cfg.bar.toggle_widget(Memory);
+        assert!(!cfg.bar.arranged_on(true, screen).contains(&Memory));
+        cfg.bar.resource_cluster = false;
+        assert_eq!(cfg.bar.anchor(Memory), Some(Alignment::Right));
+        assert_eq!(cfg.bar.anchor(Cpu), Some(Alignment::Center));
+        assert!(!cfg.bar.resource_shows(Cpu));
     }
 
     #[test]
@@ -1304,7 +1762,7 @@ mod tests {
     #[test]
     fn bluetooth_device_overrides_round_trip_and_repair() {
         let mut c = Config::default();
-        c.bluetooth.devices.insert("MX Master 3S".into(), BluetoothOverride { icon: BluetoothIcon::Mouse, label: "Desk mouse".into() });
+        c.bluetooth.devices.insert("MX Master 3S".into(), BluetoothOverride { icon: BluetoothIcon::Mouse, label: "Desk mouse".into(), pinned: true });
         let saved = toml::to_string_pretty(&c).unwrap();
         let read = Config::parse(&saved);
         assert_eq!(read.bluetooth.devices["MX Master 3S"].icon, BluetoothIcon::Mouse);

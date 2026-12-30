@@ -30,7 +30,7 @@ pub(super) fn weeks(st: &State, full: bool) -> usize {
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
 pub(super) fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
+    let n = st.appointments(st.day).take(4).count();
     if n == 0 {
         40.0
     } else {
@@ -128,13 +128,35 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
+pub(crate) fn player_name(st: &State, app: &str) -> String {
+    if app.is_empty() {
+        return tr("Automatic").into();
+    }
+    if smooth_platform::media::is_spotify(app) {
+        return "Spotify".into();
+    }
+    if let Some(a) = st.app(app) {
+        return a.name.clone();
+    }
+    let name = smooth_platform::util::file_stem(app);
+    match name.to_ascii_lowercase().as_str() {
+        "msedge" => "Edge".into(),
+        "chrome" => "Chrome".into(),
+        "firefox" => "Firefox".into(),
+        "brave" => "Brave".into(),
+        _ => name,
+    }
+}
+
 pub(super) fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let mut left = a.cut_left(100.0);
+    let mut source = left.cut_bottom(26.0);
+    let cover = left.center(64.0, 64.0);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
@@ -142,21 +164,32 @@ pub(super) fn media(ui: &mut Ui, r: Rect) {
             ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
         }
     }
-    a.cut_left(14.0);
+    let preferred = smooth_platform::media::source_id(&st.cfg.home.media_source);
+    let current = player_name(st, &t.app);
+    let automatic = !smooth_platform::media::source_id(&t.app).eq_ignore_ascii_case(preferred);
+    let label = if automatic { format!("{current} · {}", tr("Automatic")) } else { current.clone() };
+    let name = player_name(st, preferred);
+    let tip = format!("{label}\n{} · {name}", tr("Preferred player"));
+    let spot = ui.spot(source, &label, 10.0, Act::Open(What::Menu(Menu::MediaSources)));
+    spot.tip = Some(tip);
+    spot.detail = tr("Preferred player").into();
+    let short = if current == "Microsoft Edge" { "Edge" } else { &current };
+    let w = (ui.p.measure(short, 12.0, 600) + 22.0).min(source.w);
+    source = source.center(w, 26.0);
+    ui.p.icon(g::DOWN, source.cut_right(16.0), 11.0, c.dim);
+    ui.center(short, source, 12.0, 600, if automatic { c.dim } else { c.accent });
+    a.cut_left(8.0);
     let mut top = a.cut_top(40.0);
-    if st.players.iter().any(|p| smooth_platform::media::is_spotify(&p.app)) {
+    if smooth_platform::media::is_spotify(&t.app) || st.players.iter().any(|p| smooth_platform::media::is_spotify(&p.app)) {
         let b = top.cut_right(30.0);
         let spotify = smooth_platform::media::is_spotify(&t.app);
         ui.icon_button(
             rect(b.x, b.y, 28.0, 28.0),
-            g::PLAY,
+            if spotify { g::LINK } else { g::CAST },
             if spotify { tr("Open Spotify") } else { tr("Switch to Spotify") },
-            if spotify { Act::Url("spotify:".into()) } else { Act::Media(smooth_platform::media::Cmd::Spotify) },
-        );
-    }
-    if t.sources > 1 {
-        let b = top.cut_right(30.0);
-        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+            if spotify { Act::Url("spotify:".into()) } else { Act::Set(std::rc::Rc::new(|c| c.home.media_source = "Spotify".into())) },
+        )
+        .tip = Some(if spotify { tr("Open Spotify") } else { tr("Switch to Spotify") }.into());
     }
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist }, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
@@ -335,14 +368,20 @@ pub(super) fn notifications(ui: &mut Ui, mut a: Rect) {
     for n in &st.notes {
         let mut r = a.cut_top(h);
         let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-        ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+        ui.spot(hit, &format!("{}: {}. {}", n.whole_sender(), n.title, n.body), 12.0, Act::NoteOpen(n.id));
         r.cut_left(8.0);
         ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
         r.cut_left(10.0);
         ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
         ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
         ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-        let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
+        let body = if n.body.is_empty() {
+            n.whole_sender()
+        } else if let Some(source) = &n.source {
+            format!("{source} · {}", n.body.replace('\n', " "))
+        } else {
+            n.body.replace('\n', " ")
+        };
         ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
     }
 }
@@ -388,9 +427,9 @@ pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+            let n = st.appointments(d).take(3).count();
+            for k in 0..n {
+                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
@@ -400,7 +439,7 @@ pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
+    for (i, AgendaItem { start, end, title, place, own, link }) in list.iter().take(4).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
         let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
@@ -411,6 +450,10 @@ pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
         ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+        }
+        if let Some(url) = link {
+            let label = tr("Join meeting");
+            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::LINK, label, Act::Url((*url).into())).tip = Some(label.into());
         }
         if i == 3 && list.len() > 4 {
             ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);

@@ -1,5 +1,6 @@
 //! Right-click menus.
 use crate::search;
+use crate::start::Command as Start;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -7,6 +8,7 @@ use smooth_core::config::{Alignment, GroupMode, HomeMode, Island};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
+use smooth_core::start::Key;
 use smooth_core::stash::StashKind;
 use std::rc::Rc;
 
@@ -34,6 +36,36 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     match m {
+        Menu::MediaSources => {
+            use smooth_platform::media::source_id;
+            let preferred = source_id(&st.cfg.home.media_source);
+            let current = st.track.as_ref().map(|t| source_id(&t.app));
+            let mut sources = vec!["", "Spotify"];
+            for app in st.players.iter().map(|p| source_id(&p.app)).chain(current).chain([preferred]) {
+                if !sources.iter().any(|s| s.eq_ignore_ascii_case(app)) {
+                    sources.push(app);
+                }
+            }
+            sources
+                .into_iter()
+                .map(|id| {
+                    let mut label = super::home::player_name(st, id);
+                    let active = current.is_some_and(|s| s.eq_ignore_ascii_case(id));
+                    if !id.is_empty() && !active && !st.players.iter().any(|p| source_id(&p.app).eq_ignore_ascii_case(id)) {
+                        label = format!("{label} · {}", tr("Waiting"));
+                    }
+                    let glyph = if id.eq_ignore_ascii_case(preferred) {
+                        g::CHECK
+                    } else if active {
+                        g::PLAY
+                    } else {
+                        g::CAST
+                    };
+                    let key = id.to_owned();
+                    i(glyph, &label, Act::Set(Rc::new(move |c| c.home.media_source.clone_from(&key))))
+                })
+                .collect()
+        }
         Menu::Folder(name) => {
             let members = st.folder_on(name, monitor);
             let mut v: Vec<_> = members.iter().map(|t| i(if t.windows.contains(&st.active) { g::CHECK } else { g::WINDOW }, &st.app_name(&t.id), Act::App(t.id.clone()))).collect();
@@ -159,12 +191,56 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::StartFolder(id) => {
+            let mut v = vec![];
+            if st.start.folder != Some(*id) {
+                v.push(i(g::FOLDER, tr("Open folder"), Act::Start(Start::Visit(Key::Folder(*id)))));
+            }
+            if !st.cfg.context.presentation {
+                v.push(i(g::EDIT, &format!("{}   F2", tr("Rename folder")), Act::Start(Start::Rename(*id))));
+            }
+            v.push(i(g::BACK, tr("Dissolve folder"), Act::Start(Start::Dissolve(*id))));
+            v
+        }
+        Menu::StartDestinations(app, page) => {
+            let pins = st.start_pins();
+            let parent = pins.parent(app);
+            let choices: Vec<_> = pins.folders().filter(|f| Some(f.id) != parent).collect();
+            let mut v = vec![];
+            let show = |page| Act::Open(What::Menu(Menu::StartDestinations(app.clone(), page)));
+            let count = ((ctx.h - 100.0) / ROW).clamp(2.0, 10.0) as usize;
+            let page = (*page).min(choices.len().saturating_sub(1) / count);
+            if page > 0 {
+                v.push(i(g::LEFT, tr("Previous"), show(page - 1)));
+            }
+            for f in choices.iter().skip(page * count).take(count) {
+                let title = st.folder_title(f);
+                let first = f.apps.first().map(|a| st.app_name(a)).unwrap_or_default();
+                v.push(i(g::FOLDER, &format!("{title} · {first}"), Act::Start(Start::MoveInto(app.clone(), f.id))));
+            }
+            if (page + 1) * count < choices.len() {
+                v.push(i(g::RIGHT, tr("Next"), show(page + 1)));
+            }
+            v
+        }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            if st.start_contains(id) {
+                let layout = st.start_pins();
+                let parent = layout.parent(id);
+                if parent.is_some() {
+                    v.push(i(g::BACK, tr("Move out of folder"), Act::Start(Start::MoveOut(id.clone()))));
+                } else if !st.cfg.context.presentation {
+                    v.push(i(g::ADD, tr("New folder"), Act::Start(Start::New(id.clone()))));
+                }
+                if layout.folders().any(|folder| Some(folder.id) != parent) {
+                    v.push(i(g::FOLDER, tr("Move into folder"), Act::Open(What::Menu(Menu::StartDestinations(id.clone(), 0)))));
+                }
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
@@ -204,11 +280,16 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 let mut row = crate::layout::islands(st, sh, &mut ctx, None);
                 row.retain(|(kind, _)| ctx.second_row(*kind) == ctx.second_row(item) && (!st.tray_right(monitor) || !kind.system()));
                 if let Some(index) = row.iter().position(|(kind, _)| *kind == item) {
-                    if index > 0 && !st.cfg.bar.locked(item) {
-                        v.push(i(g::LEFT, tr("Move left"), super::settings::move_tile(item, row[index - 1].0)));
-                    }
-                    if let Some((target, _)) = row.get(index + 1).filter(|_| !st.cfg.bar.locked(item)) {
-                        v.push(i(g::RIGHT, tr("Move right"), super::settings::move_tile(item, *target)));
+                    if !st.cfg.bar.locked(item) {
+                        let pinned = st.tray_right(monitor);
+                        let alignment = st.alignment(monitor);
+                        let shift = |target| Act::Set(Rc::new(move |c| c.move_tile_on(item, target, pinned, alignment)));
+                        if let Some(&(target, _)) = row[..index].iter().rev().find(|(tile, _)| !st.cfg.bar.locked(*tile)) {
+                            v.push(i(g::LEFT, tr("Move left"), shift(target)));
+                        }
+                        if let Some(&(target, _)) = row[index + 1..].iter().find(|(tile, _)| !st.cfg.bar.locked(*tile)) {
+                            v.push(i(g::RIGHT, tr("Move right"), shift(target)));
+                        }
                     }
                     if !item.fixed() {
                         v.push(i(g::HIDE, tr("Hide from the bar"), Act::Set(Rc::new(move |c| c.bar.toggle_widget(item)))));
@@ -216,7 +297,7 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                     v.push(None);
                 }
             }
-            if st.cfg.bar.alignment != Alignment::Center || st.cfg.bar.center_apps || st.cfg.tray.align_right || st.cfg.bar.geometry.offset != 0 || !st.cfg.bar.geometry.anchors.is_empty() {
+            if st.cfg.bar.alignment != Alignment::Center || st.cfg.bar.center_apps || st.cfg.tray.align_right || st.cfg.bar.geometry.offset != 0 || st.cfg.bar.has_anchors() {
                 v.push(i(
                     g::SCREEN,
                     tr("Center entire taskbar"),
@@ -224,7 +305,7 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                         c.bar.alignment = Alignment::Center;
                         c.bar.center_apps = false;
                         c.bar.geometry.offset = 0;
-                        c.bar.geometry.anchors.clear();
+                        c.bar.reset_anchors();
                         c.tray.align_right = false;
                     })),
                 ));
@@ -271,6 +352,26 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             i(g::CLOCK, tr("Adjust date and time"), Act::Url("ms-settings:dateandtime".into())),
             i(g::SETTINGS, tr("Notification settings"), Act::Url("ms-settings:notifications".into())),
         ],
+        Menu::Tools => {
+            let mut v = vec![];
+            for name in
+                ["Installed apps", "Device Manager", "Network and internet", "Disk Management", "Computer Management", "Services", "Event Viewer", "Task Scheduler", "Control Panel", "Task Manager"]
+            {
+                if let Some((_, path, glyph)) = search::windows_tools().iter().find(|t| t.0 == name) {
+                    v.push(i(*glyph, tr(name), Act::Url(path.clone())));
+                }
+            }
+            v.extend([
+                None,
+                i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
+                i(g::SEARCH, tr("Start and search"), Act::Open(What::Start)),
+                i(g::HIDE, tr("Show desktop"), Act::Desktop),
+                None,
+                i(g::APPS, tr("Smooth Pro settings"), Act::Open(What::Settings(Page::General))),
+                i(g::POWER, tr("Shut down or sign out"), Act::Open(What::Menu(Menu::Power))),
+            ]);
+            v
+        }
         Menu::Power => vec![
             i(g::HOME, tr("Open Home panel"), Act::Open(What::Home)),
             i(g::APPS, tr("Taskbar layout"), Act::Open(What::Settings(Page::Bar))),
@@ -309,6 +410,7 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 }
                 StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
                 StashKind::Image(p) => {
+                    v.push(i(g::TEXT, tr("Copy text from image"), Act::ReadImage(*id)));
                     v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
                 }
                 _ => {}

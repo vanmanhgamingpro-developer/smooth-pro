@@ -31,7 +31,39 @@ const PAGES: &[(&str, &str, char)] = &[
     ("Night light", "ms-settings:nightlight", g::NIGHT),
     ("Taskbar", "ms-settings:taskbar", g::APPS),
     ("About this PC", "ms-settings:about", g::INFO),
+    ("Device Manager", "devmgmt.msc", g::CPU),
+    ("Computer Management", "compmgmt.msc", g::SCREEN),
+    ("Disk Management", "diskmgmt.msc", g::DISK),
+    ("Services", "services.msc", g::SETTINGS),
+    ("Windows features", "OptionalFeatures.exe", g::ADD),
+    ("Event Viewer", "eventvwr.msc", g::INFO),
+    ("Task Scheduler", "taskschd.msc", g::TIMER),
+    ("Control Panel", "control.exe", g::SETTINGS),
+    ("Task Manager", "taskmgr.exe", g::SPEED),
 ];
+
+/// Share the installed Windows tools between Start search and the Win+X menu.
+pub fn windows_tools() -> &'static [(&'static str, String, char)] {
+    static TOOLS: std::sync::OnceLock<Vec<(&str, String, char)>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let system = smooth_platform::util::system_dir();
+        PAGES
+            .iter()
+            .filter_map(|&(name, target, glyph)| {
+                let path = if target.contains(':') {
+                    target.to_string()
+                } else {
+                    let file = system.as_ref()?.join(target);
+                    if !file.is_file() {
+                        return None;
+                    }
+                    file.to_string_lossy().into_owned()
+                };
+                Some((name, path, glyph))
+            })
+            .collect()
+    })
+}
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
@@ -67,7 +99,7 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
         run.push((g::SETTINGS, tr("App settings"), Act::Url(format!("ms-settings:appsfeatures-app?{family}"))));
     }
     let mut v = vec![];
-    let start = crate::views::start::pinned(st).iter().any(|p| p == id);
+    let start = st.start_contains(id);
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     let bar = st.pins().iter().any(|p| p == id);
     v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
@@ -101,8 +133,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         return vec![];
     }
     let mut v = vec![];
-    if let Some(x) = calc::eval(q) {
-        let s = calc::show(x);
+    let comma = smooth_platform::util::decimal_comma();
+    if let Some(x) = calc::eval(q, comma, comma && smooth_platform::util::thousand_points()) {
+        let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -120,10 +153,16 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
     for a in &st.apps {
-        if let Some(s) = search::score(q, &a.name) {
+        if let Some(s) = search::score(q, &a.name).max(search::program_score(q, &a.target)) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
             v.push(app_hit(st, &a.id, s + known));
+        }
+    }
+    // Pinned paths and shortcuts may be absent from the Windows app index.
+    for id in st.start_pins().apps().filter(|id| st.app(id).is_none()) {
+        if let Some(score) = search::score(q, &st.app_name(id)) {
+            v.push(app_hit(st, id, score + 25));
         }
     }
     let commands = [
@@ -156,15 +195,18 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             Act::Open(What::Tasks) => &["Trình quản lý tác vụ", "Quản lý tác vụ", "taskmgr", "quy trình", "tiến trình", "processes"],
             _ => &[],
         };
-        let score = [tr(name), name].into_iter().chain(aliases.iter().copied()).filter_map(|label| search::score(q, label)).max();
+        let score = [tr(name), name].into_iter().chain(aliases.iter().copied()).filter_map(|label| search::score_exact(q, label)).max();
         if let Some(s) = score {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
-    for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
-            v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
+    for (name, target, glyph) in windows_tools() {
+        let score = search::score(q, tr(name)).max(search::score(q, name)).max(search::program_score(q, target));
+        let Some(score) = score else { continue };
+        if v.iter().any(|h| matches!(&h.act, Act::Launch(id) if st.app(id).is_some_and(|a| a.target.eq_ignore_ascii_case(target)))) {
+            continue;
         }
+        v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(target.clone()), score - 45));
     }
     for w in &st.wins {
         if q.chars().count() >= 3 {
@@ -205,6 +247,19 @@ mod tests {
         st
     }
     #[test]
+    fn system_tools_are_found_by_name_and_file_only_once() {
+        let mut st = state();
+        let file = smooth_platform::util::system_dir().unwrap().join("devmgmt.msc").to_string_lossy().into_owned();
+        for query in ["Device Manager", "devmgmt", "devmgmt.msc"] {
+            assert!(matches!(&results(&st, query)[0].act, Act::Url(url) if url == &file));
+        }
+        st.apps[0].name = "Device Manager".into();
+        st.apps[0].target = file;
+        let found = results(&st, "devmgmt");
+        assert!(matches!(&found[0].act, Act::Launch(_)));
+        assert_eq!(found.iter().filter(|h| h.title == "Device Manager").count(), 1);
+    }
+    #[test]
     fn the_obvious_answer_comes_first() {
         let st = state();
         let first = |q: &str| results(&st, q)[0].title.clone();
@@ -223,10 +278,24 @@ mod tests {
         st.results = results(&st, "notep");
         let can = |st: &State, on: bool| st.results[0].more.iter().any(|m| matches!(&m.2, Act::StartPin(id, x) if id == "notepad" && *x == on));
         assert!(can(&st, true) && !can(&st, false));
-        st.cfg.bar.start_pins = Some(vec!["notepad".into()]);
+        st.cfg.bar.start_pins = Some(smooth_core::start::Pins::from_taskbar(&["notepad".into()]));
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
         assert!(st.results.iter().filter(|h| !matches!(h.act, Act::Launch(_))).all(|h| h.more.is_empty()));
+    }
+    #[test]
+    fn start_folder_members_are_searchable_once_even_outside_the_index() {
+        let mut st = state();
+        let app = r"C:\Portable\Sketch.exe";
+        let mut pins = smooth_core::start::Pins::from_taskbar(&["notepad".into(), app.into()]);
+        pins.create("notepad", Some(app), "Thiết kế").unwrap();
+        st.cfg.bar.start_pins = Some(pins);
+        for (query, id) in [("notep", "notepad"), ("sketch", app)] {
+            let hits = results(&st, query);
+            let apps: Vec<_> = hits.iter().filter(|h| matches!(&h.act, Act::Launch(key) if key == id)).collect();
+            assert_eq!(apps.len(), 1);
+            assert!(apps[0].more.iter().any(|m| matches!(&m.2, Act::StartPin(k, false) if k == id)));
+        }
     }
     #[test]
     fn an_app_can_be_found_and_removed() {

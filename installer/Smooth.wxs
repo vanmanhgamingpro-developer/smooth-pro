@@ -31,6 +31,7 @@
       <Directory Id="Programs" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Smooth Pro" />
       </Directory>
+      <Directory Id="DATAFOLDER" Name="Smooth Pro" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="StartupFolder" />
@@ -43,6 +44,10 @@
         <RemoveFile Id="StartupLink" Directory="StartupFolder" Name="Smooth Pro.lnk" On="uninstall" />
         <RemoveFolder Id="RemoveApp" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsIfEmpty" Directory="Programs" On="uninstall" />
+      </Component>
+      <Component Id="DefaultConfig" Directory="DATAFOLDER" Guid="E1C5A8D4-4C6B-49A2-9E11-7F3D2A5C8B91" NeverOverwrite="yes" Permanent="yes">
+        <File Id="DefaultConfigToml" Name="config.toml" Source="defaults\config.toml" />
+        <RegistryValue Root="HKCU" Key="Software\Smooth Pro" Name="ConfigSeeded" Value="1" Type="integer" KeyPath="yes" />
       </Component>
     </Feature>
   </Package>

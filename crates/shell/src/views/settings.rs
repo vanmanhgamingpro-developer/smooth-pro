@@ -3,7 +3,6 @@ use crate::editor::{Command, Control, Swatch};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
-use smooth_core::date::minutes;
 use smooth_core::i18n::tr;
 use smooth_core::release::Version;
 use smooth_core::usage::Brand;
@@ -18,10 +17,13 @@ const ROW_RADIUS: f32 = 14.0;
 
 mod appearance;
 mod apps;
+mod compare;
 mod context;
+mod diagnostics;
 pub(crate) mod find;
 mod geometry;
 mod tray;
+mod updates;
 mod widget;
 
 fn page(p: Page) -> (char, &'static str) {
@@ -40,6 +42,8 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
+        Page::Diagnostics => (g::SPEED, tr("Diagnostics")),
+        Page::Updates => (g::DOWNLOAD, tr("Updates")),
         Page::About => (g::INFO, tr("About")),
     }
 }
@@ -67,7 +71,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(11.0);
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
-        if x == Page::About && ui.st.update.newer().is_some() {
+        if x == Page::Updates && ui.st.update.newer().is_some() {
             ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
         }
     }
@@ -279,6 +283,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => tr("Graphics card"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Bluetooth => tr("Bluetooth batteries"),
@@ -296,6 +301,7 @@ pub(super) fn tile(i: Island) -> (char, &'static str) {
         Island::Pill => (g::HOME, tr("Home")),
         Island::Apps => (g::APPS, tr("Start + apps")),
         Island::Cpu => (g::CPU, "CPU"),
+        Island::Gpu => (g::GPU, "GPU"),
         Island::Memory => (g::MEMORY, "RAM"),
         Island::Disk => (g::DISK, tr("Disk")),
         Island::Network => (g::NETWORK, island_name(i)),
@@ -311,14 +317,23 @@ pub(super) fn tile(i: Island) -> (char, &'static str) {
     }
 }
 
+pub(super) fn row_tile(bar: &Bar, i: Island) -> (char, &'static str) {
+    if bar.is_cluster(i) {
+        (g::CPU, tr("Resource cluster"))
+    } else {
+        tile(i)
+    }
+}
+
 pub(super) fn move_tile(item: Island, target: Island) -> Act {
-    Act::Set(Rc::new(move |c| c.bar.move_to(item, target)))
+    Act::Set(Rc::new(move |c| c.move_tile(item, target)))
 }
 
 fn order_rows(l: &mut List) {
     let cfg = &l.ui.st.cfg;
     let pinned = cfg.tray.align_right;
-    let order = cfg.bar.arranged(pinned);
+    let mut order = cfg.bar.arranged(pinned);
+    cfg.bar.sort_by_anchor(&mut order, cfg.bar.alignment, pinned);
     let movable = order.iter().take_while(|i| !pinned || !i.system()).count();
     let mut head = l.a.cut_top(46.0).inset(4.0, 0.0);
     if !l.dry {
@@ -330,7 +345,7 @@ fn order_rows(l: &mut List) {
     let selected = l.ui.st.arranging;
     let hint;
     l.note(if let Some((item, _)) = selected {
-        hint = tr("Move {} to another row. Esc cancels.").replace("{}", tile(item).1);
+        hint = tr("Move {} to another row. Esc cancels.").replace("{}", row_tile(&cfg.bar, item).1);
         &hint
     } else if cfg.bar.lock_order {
         tr("Taskbar dragging is locked. You can still drag rows or use the arrows here.")
@@ -342,7 +357,7 @@ fn order_rows(l: &mut List) {
         if l.dry {
             continue;
         }
-        let (glyph, name) = tile(i);
+        let (glyph, name) = row_tile(&cfg.bar, i);
         let ui = &mut *l.ui;
         let c = ui.c;
         let picked = selected.is_some_and(|(source, _)| source == i);
@@ -368,13 +383,7 @@ fn order_rows(l: &mut List) {
         ui.icon_button(q.cut_right(36.0).center(30.0, 30.0), g::BRUSH, tr("Tile appearance"), Command::Scope(smooth_core::appearance::Scope::Tile(i)).into()).detail = name.into();
         if index < movable {
             let locked = cfg.bar.locked(i);
-            let act = Act::Set(Rc::new(move |c| {
-                if locked {
-                    c.bar.geometry.locked.retain(|key| *key != i);
-                } else {
-                    c.bar.geometry.locked.push(i);
-                }
-            }));
+            let act = Act::Set(Rc::new(move |c| c.bar.toggle_lock(i)));
             let title = if locked { tr("Unlock position") } else { tr("Lock position") };
             let r = q.cut_right(36.0).center(30.0, 30.0);
             ui.icon_button(r, if locked { g::LOCK } else { g::PIN }, title, act).detail = name.into();
@@ -406,12 +415,17 @@ fn order_rows(l: &mut List) {
         ui.text(name, q, 13.5, 400, c.text);
     }
     l.toggle(tr("Lock dragging on the taskbar"), "", cfg.bar.lock_order, |c| c.bar.lock_order ^= true);
-    let hidden = Island::ALL.iter().copied().filter(|i| !i.fixed() && !i.system() && !cfg.bar.shows(*i));
+    let hidden = Island::ALL.iter().copied().filter(|&i| {
+        if cfg.bar.resource_cluster && i.resource() {
+            return cfg.bar.is_cluster(i) && cfg.bar.cluster_hidden();
+        }
+        !i.fixed() && !i.system() && !cfg.bar.shows(i)
+    });
     for (n, i) in hidden.enumerate() {
         if n == 0 {
             l.section(tr("Hidden widgets"));
         }
-        l.switch(tile(i).1, "", false, Act::Set(Rc::new(move |c| c.bar.toggle_widget(i))));
+        l.switch(row_tile(&cfg.bar, i).1, "", false, Act::Set(Rc::new(move |c| c.bar.toggle_widget(i))));
     }
 }
 
@@ -542,11 +556,12 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Spacing and details"));
             l.pixels(tr("Space between tiles"), cfg.bar.spacing as f32, Bar::SPACING_MIN as f32, Bar::SPACING_MAX as f32, Slide::Spacing);
             l.toggle(tr("Compact widgets"), tr("Shorter CPU, RAM and disk readings"), cfg.bar.compact_widgets, |c| c.bar.compact_widgets ^= true);
-            l.toggle(tr("Resource cluster"), tr("Group CPU, RAM, Disk, Network and AI limits in one tile"), cfg.bar.resource_cluster, |c| c.bar.resource_cluster ^= true);
+            l.toggle(tr("Resource cluster"), tr("Group CPU, RAM, GPU, Disk, Network and AI limits in one tile"), cfg.bar.resource_cluster, |c| c.bar.resource_cluster ^= true);
             if cfg.bar.resource_cluster {
                 l.section(tr("Cluster contents"));
                 l.note(tr("Choose which metrics appear inside the resource cluster."));
-                for i in [Island::Cpu, Island::Memory, Island::Disk, Island::Network, Island::Ai] {
+                widget::anchor(l, Island::Memory);
+                for i in Island::RESOURCES {
                     let shown = cfg.bar.resource_shows(i);
                     let name = tile(i).1;
                     l.switch(name, tr("Show in the resource cluster"), shown, Act::Set(Rc::new(move |c| c.bar.toggle_resource(i))));
@@ -623,13 +638,15 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Pair a Bluetooth device in Windows to customize its icon and display name here."));
             }
             for device in &st.net.devices {
-                let saved = cfg.bluetooth.devices.get(&device.name);
+                let saved = cfg.bluetooth.devices.get(&device.id);
                 let label = saved.filter(|v| !v.label.is_empty()).map_or_else(|| device.name.clone(), |v| v.label.clone());
                 let status = if device.connected { tr("Connected") } else { tr("Paired") };
                 let sub = device.battery.map_or_else(|| format!("{} · {}", device.name, status), |b| format!("{} · {} · {}%", device.name, status, b));
-                l.field(&label, &sub, Field::BluetoothName(bluetooth_key(&device.name)), &label);
+                l.field(&label, &sub, Field::BluetoothName(bluetooth_key(&device.id)), &label);
                 let icon = saved.map_or(BluetoothIcon::Auto, |v| v.icon);
-                let name = device.name.clone();
+                let id = device.id.clone();
+                let pinned = saved.is_some_and(|v| v.pinned);
+                l.switch(tr("Show first"), tr("Keep this battery visible when space is limited"), pinned, Act::Set(Rc::new(move |c| c.bluetooth.edit(&id, |v| v.pinned ^= true))));
                 let choices = [
                     (tr("Auto"), BluetoothIcon::Auto),
                     (tr("Mouse"), BluetoothIcon::Mouse),
@@ -641,14 +658,8 @@ fn rows(l: &mut List, p: Page) {
                     (tr("Bluetooth"), BluetoothIcon::Bluetooth),
                 ];
                 let items = choices.map(|(title, choice)| {
-                    let key = name.clone();
-                    let act: Change = Rc::new(move |c: &mut Config| {
-                        let entry = c.bluetooth.devices.entry(key.clone()).or_default();
-                        entry.icon = choice;
-                        if entry.icon == BluetoothIcon::Auto && entry.label.is_empty() {
-                            c.bluetooth.devices.remove(&key);
-                        }
-                    });
+                    let id = device.id.clone();
+                    let act: Change = Rc::new(move |c| c.bluetooth.edit(&id, |v| v.icon = choice));
                     (title, icon == choice, act)
                 });
                 l.pick(tr("Icon"), tr("Choose the icon shown for this device on the Taskbar and in Quick settings."), &items);
@@ -718,7 +729,7 @@ fn rows(l: &mut List, p: Page) {
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
-                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
+                if st.readings.get(&crate::quota::Source::T3).is_some_and(|r| r.plans.is_some()) { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
             l.section(tr("From other programs"));
@@ -733,7 +744,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
-            l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+N, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
+            l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+N, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
             l.toggle("Alt+Tab", tr("Type to filter. Hover for × or press Del to close a window."), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
             let volume = if cfg.bar.home_tile.popups_enabled() { tr("The pill shows the volume instead of the Windows bubble") } else { tr("Adjust volume with Home popups off") };
             l.toggle(tr("Volume keys"), volume, cfg.general.media_keys, |c| c.general.media_keys ^= true);
@@ -750,6 +761,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + Shift + 1…9", tr("New window of that app")),
                 ("Win + A", tr("Quick settings")),
                 ("Win + B", tr("Apps in the background")),
+                ("Win + X", tr("Windows tools")),
                 ("Win + N", tr("Calendar and notifications")),
                 ("Win + Space", tr("Keyboard layout")),
                 ("Win + V", tr("What you copied")),
@@ -792,7 +804,7 @@ fn rows(l: &mut List, p: Page) {
                     })),
                 );
             }
-            l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.field(tr("Add a calendar"), tr("Use an HTTPS address or a local .ics file"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
@@ -800,8 +812,14 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            if cfg.feeds.clipboard {
+                l.pick(tr("History size"), tr("Texts and file lists"), picks!(cfg.feeds.remember, feeds.remember; "50" => 50, "150" => 150, "500" => 500));
+                l.pick(tr("Clear unpinned items"), "", picks!(cfg.feeds.forget_days, feeds.forget_days; tr("Never") => 0, tr("1 day") => 1, tr("7 days") => 7, tr("30 days") => 30));
+                l.note(tr("Windows encrypts your history and new pictures for this account. Opening, editing, showing or dragging a picture as a file makes it a regular PNG."));
+            }
             l.section(tr("What goes online"));
             if cfg!(feature = "msi") {
+                l.note(tr("Automatic checks ask GitHub for the latest stable release. You can turn them off in Updates."));
                 l.note(tr("Optional online features include weather, calendars, GitHub activity, web searches and custom usage limits."));
             } else {
                 l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
@@ -809,24 +827,15 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("When enabled, Antigravity checks your quotas online using the account signed in to the agy CLI."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
+        Page::Diagnostics => diagnostics::rows(l),
+        Page::Updates => updates::rows(l),
         Page::About => {
             l.section(smooth_core::APP);
-            let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
+            let detail = st.update.newer().map_or_else(|| tr("Stable releases").into(), |r| tr("Smooth Pro {} is available").replace("{}", &r.version.to_string()));
+            l.button(&title, &detail, tr("Updates"), Act::Open(What::Settings(Page::Updates)));
             if cfg!(feature = "msi") {
-                l.button(&title, tr("Managed by Windows Installer"), tr("Open Installed apps"), Act::Url("ms-settings:appsfeatures".into()));
-                l.note(tr("Install a newer MSI to update Smooth"));
-            } else {
-                let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
-                match (&u.stage, u.newer()) {
-                    (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                    (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                    (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                    (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                    (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                    (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
-                }
-                l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+                l.button("MSI x64", tr("Managed by Windows Installer"), tr("Open Installed apps"), Act::Url("ms-settings:appsfeatures".into()));
             }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button("Lobe Icons", "© 2023 LobeHub · MIT", tr("Copy licence"), Act::Copy(include_str!("../../res/LobeIcons.LICENSE.txt").into()));
@@ -873,6 +882,9 @@ fn accent(l: &mut List) {
 }
 
 fn short_url(u: &str) -> String {
+    if let Some(name) = crate::jobs::local_calendar(u).and_then(std::path::Path::file_name) {
+        return name.to_string_lossy().into_owned();
+    }
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
 }

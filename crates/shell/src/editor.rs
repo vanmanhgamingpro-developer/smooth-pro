@@ -251,6 +251,23 @@ impl Control {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum Choice {
+    BuiltIn(BuiltIn),
+    Saved(String),
+}
+impl Choice {
+    pub fn preset(&self, cfg: &Config) -> Option<Preset> {
+        match self {
+            Self::BuiltIn(id) => Some(id.make(cfg)),
+            Self::Saved(key) => cfg.presets.get(key).cloned(),
+        }
+    }
+}
+pub fn default_pair() -> [Choice; 2] {
+    [Choice::BuiltIn(BuiltIn::Midnight), Choice::BuiltIn(BuiltIn::Edge)]
+}
+
 #[derive(Clone)]
 pub enum Command {
     Widget(Island),
@@ -264,6 +281,8 @@ pub enum Command {
     Color(Swatch, String),
     ResetValue(Control),
     Try(BuiltIn, bool),
+    Compare(Option<[Choice; 2]>),
+    TryFull(Choice),
     Custom(String),
     Save,
     Remove(String),
@@ -286,11 +305,16 @@ struct Snapshot {
 }
 impl Snapshot {
     fn of(c: &Config) -> Self {
-        Self { look: c.look.clone(), bar: c.bar.clone(), tray: c.tray.clone(), context: c.context.clone(), size: c.general.size }
+        let mut bar = c.bar.clone();
+        bar.start_pins = None;
+        bar.start_targets.clear();
+        Self { look: c.look.clone(), bar, tray: c.tray.clone(), context: c.context.clone(), size: c.general.size }
     }
     fn restore(&self, c: &mut Config) {
         c.look.clone_from(&self.look);
+        let start = (c.bar.start_pins.take(), std::mem::take(&mut c.bar.start_targets));
         c.bar.clone_from(&self.bar);
+        (c.bar.start_pins, c.bar.start_targets) = start;
         c.tray.clone_from(&self.tray);
         c.context.clone_from(&self.context);
         c.general.size = self.size;
@@ -306,6 +330,7 @@ pub struct Editor {
     pub tab: Tab,
     pub advanced: bool,
     pub parts: Parts,
+    pub compare: Option<[Choice; 2]>,
     pub deadline: Option<Instant>,
     pub failed: bool,
     pub message: String,
@@ -337,6 +362,9 @@ impl Editor {
             return;
         }
         if was.context == now.context && was.bar == now.bar && was.tray == now.tray && was.look == now.look && was.general.size == now.general.size {
+            return;
+        }
+        if (was.bar.start_pins != now.bar.start_pins || was.bar.start_targets != now.bar.start_targets) && Snapshot::of(was) == Snapshot::of(now) {
             return;
         }
         if appearance && was.look != now.look {
@@ -454,11 +482,14 @@ impl App {
                 self.st.drafts.remove(&Field::FindSetting);
                 if page == Page::Look {
                     self.st.editor.tab = match label {
-                        "Presets" => crate::editor::Tab::Presets,
+                        "Presets" | "Compare full presets" => crate::editor::Tab::Presets,
                         "Theme" | "Motion" | "Panel animation" | "Typeface" => crate::editor::Tab::Motion,
                         _ => crate::editor::Tab::Glass,
                     };
                     self.st.editor.scope = smooth_core::appearance::Scope::Taskbar;
+                    if label == "Compare full presets" {
+                        self.st.editor.compare.get_or_insert_with(default_pair);
+                    }
                     self.st.editor.advanced = true;
                 }
                 if let Some(i) = widget {
@@ -509,6 +540,12 @@ impl App {
                 let parts = if full { smooth_core::preset::Parts::ALL } else { self.st.editor.parts };
                 self.preview(&id.make(&self.st.cfg), parts);
             }
+            Compare(pair) => self.st.editor.compare = pair,
+            TryFull(choice) => {
+                if let Some(preset) = choice.preset(&self.st.cfg) {
+                    self.preview(&preset, smooth_core::preset::Parts::ALL);
+                }
+            }
             Custom(key) => {
                 if let Some(p) = self.st.cfg.presets.get(&key).cloned() {
                     self.preview(&p, self.st.editor.parts);
@@ -535,6 +572,9 @@ impl App {
             }
             Remove(key) => {
                 if self.st.editor.confirm_delete.take().as_ref() == Some(&key) {
+                    if self.st.editor.compare.as_ref().is_some_and(|pair| pair.contains(&Choice::Saved(key.clone()))) {
+                        self.st.editor.compare = Some(default_pair());
+                    }
                     self.set(|c| {
                         c.presets.remove(&key);
                         c.context.shortcuts.remove(&key);
@@ -593,6 +633,28 @@ impl From<Command> for Act {
 mod tests {
     use super::*;
     #[test]
+    fn undo_and_cancel_restore_the_grouped_order_and_selection() {
+        use Island::*;
+        let mut c = Config::first_run();
+        c.bar.resource_cluster = true;
+        let before = c.clone();
+        let mut editor = Editor::default();
+        c.move_tile(Memory, Media);
+        editor.record(&before, &c, false);
+        let moved = c.clone();
+        let preset = Preset::decode(&Preset::capture(&c).encode().unwrap()).unwrap();
+        editor.undo.pop_back().unwrap().restore(&mut c);
+        assert_eq!(c, before);
+        editor.begin(&c);
+        preset.apply(&mut c, Parts::ALL);
+        assert_eq!(c.bar.arranged(true), moved.bar.arranged(true));
+        c.bar.toggle_widget(Memory);
+        assert_eq!(editor.for_disk(&c).bar, before.bar);
+        editor.baseline.take().unwrap().restore(&mut c);
+        assert_eq!(c, before);
+    }
+
+    #[test]
     fn autosave_excludes_preview_but_keeps_unrelated_changes() {
         let mut c = Config::default();
         let saved = c.clone();
@@ -601,10 +663,36 @@ mod tests {
         BuiltIn::Midnight.make(&c).apply(&mut c, Parts::ALL);
         assert!(!e.save_bar_settings(&c.bar));
         c.general.name = "keep".into();
+        c.home.media_source = "Spotify".into();
         let disk = e.for_disk(&c);
         assert_eq!((&disk.bar, &disk.look), (&saved.bar, &saved.look));
         assert_eq!(disk.general.name, "keep");
+        assert_eq!(disk.home.media_source, "Spotify");
         assert_ne!(c.bar, disk.bar);
+        e.baseline.take().unwrap().restore(&mut c);
+        assert_eq!(c.home.media_source, "Spotify");
+    }
+
+    #[test]
+    fn start_edits_survive_preview_cancel_and_bar_undo() {
+        let mut c = Config::first_run();
+        let mut editor = Editor::default();
+        let original = c.clone();
+        c.bar.start_pins = Some(smooth_core::start::Pins::from_taskbar(&["one".into(), "two".into()]));
+        editor.record(&original, &c, false);
+        assert!(!editor.can_undo());
+        let before = Snapshot::of(&c);
+        editor.begin(&c);
+        BuiltIn::Studio.make(&c).apply(&mut c, Parts::ALL);
+        c.bar.start_pins.as_mut().unwrap().create("one", Some("two"), "Công việc").unwrap();
+        c.bar.start_targets.insert("two".into(), r"C:\Two.exe".into());
+        let edited = c.clone();
+        assert_eq!(editor.for_disk(&c).bar.start_pins, edited.bar.start_pins);
+        editor.baseline.take().unwrap().restore(&mut c);
+        before.restore(&mut c);
+        assert_eq!(c.bar.start_pins, edited.bar.start_pins);
+        assert_eq!(c.bar.start_targets, edited.bar.start_targets);
+        assert_eq!(c.bar.pins, original.bar.pins);
     }
 
     #[test]

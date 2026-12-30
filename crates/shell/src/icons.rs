@@ -34,6 +34,10 @@ pub fn load(key: &str) -> Option<Pixels> {
     if key == "logo:9router" {
         return image::decode(NINE_ROUTER_LOGO, 96).ok();
     }
+    if let Some(path) = key.strip_prefix("preview:").or_else(|| key.strip_prefix(BIG)).filter(|p| smooth_platform::vault::ours(p)) {
+        let max = if key.starts_with(BIG) { crate::jobs::BIG } else { 256 };
+        return image::decode(&smooth_platform::vault::read(path).ok()?, max).ok();
+    }
     if let Some(p) = key.strip_prefix("preview:") {
         return apps::preview(p, 256);
     }

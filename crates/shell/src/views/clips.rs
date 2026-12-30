@@ -252,15 +252,26 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut row = a.cut_bottom(36.0);
     let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
     match &i.kind {
-        StashKind::Image(p) => more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]),
+        StashKind::Image(p) => {
+            let label = if st.reading_image { tr("Reading text…") } else { tr("Copy text from image") };
+            more.push((g::TEXT, label, Act::ReadImage(i.id)));
+            more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]);
+        }
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
-        StashKind::Text(_) => more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into())))),
+        StashKind::Text(_) => {
+            if let Some(link) = i.link() {
+                more.push((g::GLOBE, tr("Open link"), Act::Url(link.into())));
+                let label = if st.qr.as_ref().is_some_and(|(id, _)| *id == i.id) { tr("Hide QR code") } else { tr("QR code") };
+                more.push((g::QR, label, Act::ShowQr(i.id)));
+            }
+        }
         StashKind::Code { .. } => {}
     }
     more.push(if i.pinned { (g::UNPIN, tr("Unpin"), Act::StashPin(i.id)) } else { (g::PIN, tr("Keep"), Act::StashPin(i.id)) });
     more.push((g::DELETE, tr("Delete"), Act::StashDelete(i.id)));
+    let step = ((row.w - 74.0) / more.len() as f32).clamp(24.0, 36.0);
     for (glyph, label, act) in more.into_iter().rev() {
-        ui.icon_button(row.cut_right(36.0).center(34.0, 34.0), glyph, label, act).tip = Some(label.into());
+        ui.icon_button(row.cut_right(step).center(step - 2.0, 34.0), glyph, label, act).tip = Some(label.into());
     }
     row.cut_right(6.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
@@ -295,9 +306,16 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
             }
             None if i.link().is_some() => {
                 let (t, w) = (t.trim(), a.w - 24.0);
-                let h = ui.p.height(t, 12.5, 400, w).min(120.0);
-                let mut a = a.center(w, 72.0 + 16.0 + 24.0 + 4.0 + h);
-                tile(ui, i, a.cut_top(72.0).center(72.0, 72.0), 20.0);
+                let code = st.qr.as_ref().filter(|(id, _)| *id == i.id).map(|(_, q)| q);
+                let h = ui.p.height(t, 12.5, 400, w).min(if code.is_some() { 36.0 } else { 120.0 });
+                // For the camera of a phone, so as large as there is room for.
+                let mark = if code.is_some() { (a.h - 16.0 - 24.0 - 4.0 - h).clamp(72.0, w.clamp(72.0, 300.0)) } else { 72.0 };
+                let mut a = a.center(w, mark + 16.0 + 24.0 + 4.0 + h);
+                let at = a.cut_top(mark).center(mark, mark);
+                match code {
+                    Some(q) => squares(ui, q, at),
+                    None => tile(ui, i, at, 20.0),
+                }
                 a.cut_top(16.0);
                 let site = title(i);
                 ui.center(site.split(['/', '?', '#']).next().unwrap_or(&site), a.cut_top(24.0), 17.0, 600, c.text);
@@ -332,6 +350,30 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
             }
         }
         _ => tile(ui, i, a.center(96.0, 96.0), 22.0),
+    }
+}
+/// A QR code, dark on light in every look: some cameras want it that way.
+fn squares(ui: &Ui, q: &smooth_core::qr::Code, a: Rect) {
+    use smooth_core::color::Color;
+    // With the empty edge that belongs to it.
+    // Snap the module size and origin to whole physical pixels on fractional-DPI monitors.
+    let scale = ui.p.scale;
+    let side = (q.size + 8) as f32;
+    let k = (a.w * scale / side).floor().max(1.0) / scale;
+    let size = side * k;
+    let align = |v: f32| (v * scale).round() / scale;
+    let a = rect(align(a.cx() - size * 0.5), align(a.cy() - size * 0.5), size, size);
+    ui.p.fill(a, 14.0, Color::WHITE);
+    for y in 0..q.size {
+        let mut x = 0;
+        while x < q.size {
+            let run = (x..q.size).take_while(|x| q.dark(*x, y)).count();
+            if run > 0 {
+                let run = rect(a.x + (x + 4) as f32 * k, a.y + (y + 4) as f32 * k, run as f32 * k, k);
+                ui.p.fill(run, 0.0, Color::BLACK);
+            }
+            x += run + 1;
+        }
     }
 }
 /// A picture as large as fits, but a small one is not blown up much.
@@ -380,6 +422,7 @@ pub fn shot(ui: &mut Ui) {
         (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
         (keep.0, keep.1, Act::StashPin(i.id)),
         (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
+        (g::TEXT, tr("Copy text from image"), Act::ReadImage(i.id)),
         (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
     ] {
         ui.icon_button(foot.cut_right(36.0).center(34.0, 34.0), glyph, label, act);

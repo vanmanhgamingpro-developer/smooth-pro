@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Alignment, Edge, Island, Priority, Vertical};
+use smooth_core::config::{Alignment, Bar, Edge, Island, Priority, Vertical};
 use smooth_core::layout::{align, fit_apps, grow, pin_system, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -28,14 +28,14 @@ fn first_row_height(st: &State) -> f32 {
 
 /// Use excess space between anchored groups. When the row fills up it naturally
 /// returns to the minimum gap. Settings retain the original order within each group.
-fn position(st: &State, monitor: isize, placed: &mut [Placed<Island>], width: f32, gap: f32, margin: f32) {
-    let bar = &st.cfg.bar;
+fn position(st: &State, bar: &Bar, ctx: Ctx, placed: &mut [Placed<Island>], gap: f32, margin: f32) {
+    let (width, monitor) = (ctx.w, ctx.monitor);
     let g = &bar.geometry;
     let pinned = st.tray_right(monitor);
     let alignment = st.alignment(monitor);
     let (n, limit) = if pinned { pin_system(placed, width, gap, margin) } else { (placed.len(), width - margin) };
     let row = &mut placed[..n];
-    let anchor = |i: &Placed<Island>| g.anchors.get(&i.kind).copied().unwrap_or(alignment);
+    let anchor = |i: &Placed<Island>| bar.anchor(i.kind).unwrap_or(alignment);
     let mut left = margin;
     let mut right = limit;
     let move_group = |group: &mut [Placed<Island>], x: f32| {
@@ -46,7 +46,7 @@ fn position(st: &State, monitor: isize, placed: &mut [Placed<Island>], width: f3
             }
         }
     };
-    if g.anchors.is_empty() {
+    if !bar.has_anchors() {
         align(row, width, gap, margin, alignment, bar.center_apps, false);
         if let (Some(first), Some(last)) = (row.first(), row.last()) {
             let x = (first.x + g.offset as f32).min(first.x + right - (last.x + last.w)).max(left);
@@ -78,37 +78,32 @@ fn position(st: &State, monitor: isize, placed: &mut [Placed<Island>], width: f3
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let bar = &st.cfg.bar;
-    let pinned = st.tray_right(ctx.monitor);
-    let alignment = st.alignment(ctx.monitor);
-    let mut order = bar.arranged(pinned);
-    if let Some(display) = st.display(ctx.monitor) {
-        for (&i, &on) in &display.enabled {
-            if on && !order.contains(&i) {
-                let after = bar.order.iter().take_while(|&&x| x != i).filter_map(|k| order.iter().position(|x| x == k)).last();
-                let at = after.map_or_else(|| order.iter().position(|t| t.system()).unwrap_or(order.len()), |p| p + 1);
-                order.insert(at, i);
-            }
+    place_islands(st, &st.cfg.bar, sh, ctx, grown)
+}
+
+pub fn drag_preview(st: &State, sh: &Shared, ctx: Ctx, drag: &smooth_core::layout::IslandDrag, places: &mut [(Island, Rect)]) {
+    let mut bar = st.cfg.bar.clone();
+    bar.move_on(drag.item(), drag.target(), st.tray_right(ctx.monitor), st.alignment(ctx.monitor));
+    let mut preview = ctx;
+    let target = place_islands(st, &bar, sh, &mut preview, None);
+    for (tile, r) in places.iter_mut() {
+        if let Some((_, dest)) = target.iter().find(|(i, _)| i == tile && ctx.second_row(*i) == preview.second_row(*i)) {
+            r.x = dest.x;
         }
     }
-    order.retain(|&i| st.shows_on(ctx.monitor, i) && st.widget_ready(i));
+    drag.follow_pointer(places, ctx.w);
+}
+
+fn place_islands(st: &State, bar: &Bar, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
+    let pinned = st.tray_right(ctx.monitor);
+    let alignment = st.alignment(ctx.monitor);
+    let mut order = bar.arranged_on(pinned, st.display(ctx.monitor));
+    order.retain(|&i| st.widget_ready(ctx.monitor, i));
     if !st.home_in_row() {
         order.retain(|i| *i != Island::Pill);
     }
     let g = &bar.geometry;
-    if !g.anchors.is_empty() {
-        order.sort_by_key(|i| {
-            if pinned && i.system() {
-                3
-            } else {
-                match g.anchors.get(i).copied().unwrap_or(alignment) {
-                    Alignment::Left => 0,
-                    Alignment::Center => 1,
-                    Alignment::Right => 2,
-                }
-            }
-        });
-    }
+    bar.sort_by_anchor(&mut order, alignment, pinned);
     let gap = st.gap(ctx.monitor);
     let home = bar.home_height();
     let limit = (ctx.w * g.width as f32 / 100.0).max(540.0).min(ctx.w);
@@ -182,7 +177,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         pill.w = pill.w.min(available.floor().max(home));
     }
     let mut placed = row(&items, ctx.w, gap);
-    position(st, ctx.monitor, &mut placed, ctx.w, gap, margin);
+    position(st, bar, *ctx, &mut placed, gap, margin);
     if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
@@ -231,7 +226,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mut output: Vec<_> = placed.into_iter().map(place).collect();
     if !second.is_empty() {
         let mut second = row(&second, ctx.w, st.gap(ctx.monitor));
-        position(st, ctx.monitor, &mut second, ctx.w, st.gap(ctx.monitor), margin);
+        position(st, bar, *ctx, &mut second, st.gap(ctx.monitor), margin);
         let offset = side + first_row_height(st) + st.gap(ctx.monitor);
         let height = bar.height();
         let y = if bottom { ctx.h - offset - height } else { offset };
@@ -296,6 +291,35 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+
+    #[test]
+    fn first_run_keeps_home_and_apps_left_and_only_shows_available_widgets() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg = smooth_core::config::Config::first_run();
+        st.tasks = (0..16).map(|id| smooth_core::tasks::Task { id: id.to_string(), windows: vec![id], pinned: false }).collect();
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(row.iter().map(|p| p.0).collect::<Vec<_>>(), [Pill, Apps, Cpu, Memory, Network, Status]);
+        assert_eq!(row[0].1.x, MARGIN);
+        assert_eq!(row[1].1.x, row[0].1.right() + st.gap(ctx.monitor));
+        assert!(row[2].1.x > ctx.w / 2.0);
+        assert_eq!(ctx.apps, st.tasks.len());
+
+        st.net.devices.push(smooth_platform::net::Bluetooth { id: "mouse".into(), name: "Mouse".into(), connected: true, battery: Some(72) });
+        st.battery = Some(smooth_platform::power::Battery { percent: 100, plugged: false, saver: false, charging: false, minutes: None });
+        st.keyboards.layouts.push(smooth_platform::keyboard::Layout { code: "ENG".into(), region: "US".into(), ..Default::default() });
+        for width in [1920.0, 1366.0, 1280.0, 1024.0, 900.0, 768.0, 640.0, 540.0] {
+            ctx.w = width;
+            let row = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(row[0].1.x, MARGIN);
+            assert_eq!(row[1].0, Apps);
+            assert_eq!(row.last().unwrap().1.right(), width - MARGIN);
+            assert!(row.windows(2).all(|p| p[0].1.right() <= p[1].1.x), "width {width}: {row:?}");
+            let overflow = crate::views::widgets::more(&st, ctx);
+            assert_eq!(ctx.apps + overflow.len(), st.tasks.len() + ctx.extra.count_ones() as usize);
+        }
     }
 
     #[test]
@@ -377,7 +401,7 @@ mod tests {
             }
             let panel = popover(&st, ctx, widgets[0].1, (300.0, 62.0));
             st.toast = Some(crate::state::Toast {
-                note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: "Test".into(), at: st.now, face: None, link: None },
+                note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: "Test".into(), at: st.now, ..Default::default() },
                 until: std::time::Instant::now() + std::time::Duration::from_secs(10),
                 to: crate::state::To::Sender,
             });
@@ -496,7 +520,7 @@ mod tests {
             st.tray.push(t);
         }
         st.toast = Some(crate::state::Toast {
-            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A long notification".repeat(10), at: st.now, face: None, link: None },
+            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A long notification".repeat(10), at: st.now, ..Default::default() },
             until: std::time::Instant::now() + std::time::Duration::from_secs(10),
             to: crate::state::To::Sender,
         });
@@ -522,7 +546,7 @@ mod tests {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         st.toast = Some(crate::state::Toast {
-            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A message".into(), at: st.now, face: None, link: None },
+            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A message".into(), at: st.now, ..Default::default() },
             until: std::time::Instant::now() + std::time::Duration::from_secs(10),
             to: crate::state::To::Sender,
         });

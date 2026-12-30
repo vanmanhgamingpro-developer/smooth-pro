@@ -134,6 +134,8 @@ pub struct Preset {
     pub compact: bool,
     #[serde(default)]
     pub resource_cluster: bool,
+    #[serde(default)]
+    pub cluster: Option<Cluster>,
     pub order: Vec<Island>,
     pub hidden: Vec<Island>,
     pub home: HomeMode,
@@ -165,6 +167,7 @@ impl Preset {
             icon_size: b.icon_size,
             compact: b.compact_widgets,
             resource_cluster: b.resource_cluster,
+            cluster: b.cluster.clone(),
             order: b.order.clone(),
             hidden: b.hidden_widgets.clone(),
             home: b.home_tile.mode,
@@ -208,6 +211,7 @@ impl Preset {
             b.icon_size = self.icon_size;
             b.compact_widgets = self.compact;
             b.resource_cluster = self.resource_cluster;
+            b.cluster.clone_from(&self.cluster);
             b.order.clone_from(&self.order);
             b.hidden_widgets.clone_from(&self.hidden);
             b.home_tile.select(self.home);

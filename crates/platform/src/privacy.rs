@@ -3,6 +3,7 @@ use crate::Post;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::Win32::System::Threading::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -32,11 +33,20 @@ fn children(path: &str) -> Vec<String> {
         out
     }
 }
+pub fn boot() -> u64 {
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    ((now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64).saturating_sub(unsafe { GetTickCount64() } * 10_000)
+}
+/// If a computer goes down while a program is watching, the end is never written.
+fn open(start: Option<u64>, stop: Option<u64>, boot: u64) -> bool {
+    start.is_some_and(|v| v > boot) && stop == Some(0)
+}
 fn using(what: &str) -> Vec<String> {
+    let booted = boot();
     let base = format!("{STORE}\\{what}");
     let active = |p: &str| {
         let q = |n: &str| crate::util::reg_bytes(HKEY_CURRENT_USER, p, n).filter(|b| b.len() == 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-        q("LastUsedTimeStart").is_some_and(|v| v > 0) && q("LastUsedTimeStop") == Some(0)
+        open(q("LastUsedTimeStart"), q("LastUsedTimeStop"), booted)
     };
     let mut out: Vec<String> = children(&base).into_iter().filter(|c| c != "NonPackaged" && active(&format!("{base}\\{c}"))).collect();
     let desktop = format!("{base}\\NonPackaged");

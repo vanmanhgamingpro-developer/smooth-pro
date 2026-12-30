@@ -1,6 +1,5 @@
-//! Updating. The new version is fetched, checked and tried before anything is replaced. The old file
-//! stays next to it, and that old program watches over the first seconds of the new one: if it does not
-//! start, everything goes back to how it was.
+//! Standalone builds swap their own executable. Installed builds hand a verified
+//! package to Windows Installer after the shell has restored the desktop.
 use crate::jobs::{wait, Link, Msg};
 use crate::{guard, win};
 use smooth_core::i18n::tr;
@@ -10,17 +9,30 @@ use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 
 /// What came of looking for a new version.
 pub enum Answer {
-    Newest(Release),
+    Newest {
+        release: Release,
+        cached: bool,
+    },
     /// There is no release, or none this program could use.
     Nothing,
     Silence,
+    Invalid,
 }
+
+pub enum Outcome {
+    Replaced,
+    Cached,
+    /// Dropping the pipe without confirming aborts the helper before installation.
+    Prepared(ChildStdin),
+}
+
+pub mod msi;
 
 /// What is remembered between two runs.
 pub fn memory_file() -> PathBuf {
@@ -38,6 +50,9 @@ fn old(exe: &Path) -> PathBuf {
 }
 /// Once nobody needs them any more.
 pub fn clean() {
+    if cfg!(feature = "msi") {
+        return msi::clean();
+    }
     for f in [new(&exe()), old(&exe())] {
         let _ = std::fs::remove_file(f);
     }
@@ -54,22 +69,26 @@ pub fn look(link: &Link) {
     let link = link.clone();
     thread("update", move || {
         let path = format!("repos/{REPO}/releases/latest");
+        if cfg!(feature = "msi") {
+            let result = web::get(&format!("https://api.github.com/{path}"));
+            link.send(Msg::Release(result.as_deref().map_or(Answer::Silence, msi::latest)));
+            return;
+        }
         let text = match web::get(&format!("https://api.github.com/{path}")) {
             Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
             r => r.map(Some),
         };
         link.send(Msg::Release(match text {
-            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
+            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, |release| Answer::Newest { release, cached: false }),
             Err(_) => Answer::Silence,
         }));
     });
 }
 
-/// Fetch it and put it in place. When that has worked, this program only has to end.
-pub fn fetch(link: &Link, r: Release, trial: bool) {
+pub fn fetch(link: &Link, r: Release, trial: bool, install: bool) {
     let link = link.clone();
     thread("update", move || {
-        let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));
+        let done = if cfg!(feature = "msi") { msi::fetch(&link, &r, trial, install) } else { bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial)).map(|_| Outcome::Replaced) };
         link.send(Msg::Updated(done));
     });
 }
@@ -82,8 +101,8 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
             link.send(Msg::Fetched(p as f32 / 100.0));
         }
     };
-    let b = match web::fetch(&r.url, LARGEST as usize, part) {
-        Err(e) if web::missing(&e) => {
+    let b = match web::fetch(&r.url, r.size.min(LARGEST) as usize, part) {
+        Err(e) if !cfg!(feature = "msi") && web::missing(&e) => {
             let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
             gh(&["-H", "Accept: application/octet-stream", path]).ok_or(e.message())?
         }

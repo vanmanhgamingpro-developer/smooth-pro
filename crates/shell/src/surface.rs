@@ -767,6 +767,14 @@ impl Page {
         Ok(())
     }
 
+    /// A held pin and the list under a finger both track the pointer directly.
+    pub fn scroll_direct(&mut self, cx: &Cx, w: &What, by: f32) -> Result<()> {
+        if let Some(body) = &mut self.body {
+            body.go(cx, w, body.scroll + by, None)?;
+        }
+        Ok(())
+    }
+
     fn leave(&self, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         fade(&self.above, None, 0.0, time, Duration::ZERO)
@@ -862,7 +870,7 @@ impl Surface {
             let was = std::mem::replace(&mut self.page, next);
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
-        } else if sized || other || dirty & views::topics(what) != 0 {
+        } else if sized || other || dirty & views::topics(cx.st, what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;

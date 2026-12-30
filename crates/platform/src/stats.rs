@@ -1,4 +1,5 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
+use smooth_core::sampling::Demand;
 use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -39,9 +40,23 @@ pub struct GpuLive {
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
+pub struct NetAdapterLive {
+    pub index: u32,
+    pub alias: String,
+    pub desc: String,
+    pub conn_type: String,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub link_speed_bps: u64,
+    pub down: f64,
+    pub up: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    pub gpus: Vec<crate::gpu::Gpu>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
@@ -49,7 +64,8 @@ pub struct Stats {
     pub down: f64,
     pub up: f64,
     pub perf: PerfCounters,
-    pub gpus: Vec<GpuLive>,
+    pub gpu_live: Vec<GpuLive>,
+    pub nets: Vec<NetAdapterLive>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
@@ -57,6 +73,7 @@ pub struct Process {
     pub pid: u32,
     pub count: usize,
     pub cpu: f32,
+    pub gpu: f32,
     pub memory: u64,
 }
 
@@ -65,12 +82,15 @@ type DriveSnap = (i64, i64, i64, i64, i64, i64, u32);
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
+    volumes: Vec<Disk>,
+    capacity_at: Option<Instant>,
     net: Option<(u32, u64, u64, Instant)>,
     /// Idle, query, bytes_read, bytes_written, read_time, write_time, ops of each drive, by its number.
     drives: std::collections::HashMap<u32, DriveSnap>,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
     gpu_pdh: Option<PdhGpu>,
+    nets: std::collections::HashMap<u32, (u64, u64, Instant)>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -90,31 +110,165 @@ impl Sampler {
         self.sample_on(0)
     }
     pub fn sample_on(&mut self, interface: u32) -> Stats {
-        let (idle, total) = cpu_times();
-        let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
-        let first = self.cpu.1 == 0;
-        self.cpu = (idle, total);
-        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        unsafe {
-            let _ = GlobalMemoryStatusEx(&mut m);
+        let all = Demand { cpu: true, memory: true, network: true, capacity: true, activity: true, ..Default::default() };
+        self.measure(interface, all, true).0
+    }
+
+    /// A skipped reading must not appear as a real zero in the chart. Return the
+    /// mask of fresh values separately, including whether capacity was polled.
+    pub fn measure(&mut self, interface: u32, need: Demand, refresh: bool) -> (Stats, Demand) {
+        let mut now = Stats::default();
+        let mut read = need;
+        if need.cpu {
+            let (idle, total) = cpu_times();
+            let di = idle.saturating_sub(self.cpu.0);
+            let dt = total.saturating_sub(self.cpu.1);
+            if self.cpu.1 != 0 && dt > 0 {
+                now.cpu = (1.0 - di as f32 / dt as f32).clamp(0.0, 1.0);
+            } else {
+                read.cpu = false;
+            }
+            self.cpu = (idle, total);
+        } else {
+            self.cpu = (0, 0);
         }
-        let previous = self.net.take();
-        if let Some((id, rx, tx)) = traffic(interface) {
-            self.net = Some((id, rx, tx, Instant::now()));
-        }
-        let (mut down, mut up) = (0.0, 0.0);
-        if let (Some((old, r, t, start)), Some((id, rx, tx, now))) = (previous, self.net) {
-            if id == old {
-                let elapsed = now.duration_since(start).as_secs_f64().max(0.001);
-                down = rx.saturating_sub(r) as f64 / elapsed;
-                up = tx.saturating_sub(t) as f64 / elapsed;
+        if need.memory {
+            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() {
+                now.mem_used = m.ullTotalPhys.saturating_sub(m.ullAvailPhys);
+                now.mem_total = m.ullTotalPhys;
+            } else {
+                read.memory = false;
             }
         }
-        let mut disks = disks();
-        self.activity(&mut disks);
-        let perf = perf_counters(m.ullTotalPhys);
-        let gpus = sample_gpus(&mut self.gpu_pdh);
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up, perf, gpus }
+        let previous = self.net.take();
+        if need.network {
+            if let Some((id, rx, tx)) = traffic(interface) {
+                let at = Instant::now();
+                self.net = Some((id, rx, tx, at));
+                if let Some((_, r, t, start)) = previous.filter(|&(old, ..)| old == id) {
+                    let elapsed = at.duration_since(start).as_secs_f64().max(0.001);
+                    now.down = rx.saturating_sub(r) as f64 / elapsed;
+                    now.up = tx.saturating_sub(t) as f64 / elapsed;
+                } else {
+                    read.network = false;
+                }
+            } else {
+                read.network = false;
+            }
+        }
+        if need.memory {
+            now.perf = perf_counters(now.mem_total);
+        }
+        if need.network {
+            let primary_if = self.net.map_or(interface, |(id, _, _, _)| id);
+            now.nets = self.sample_nets(primary_if);
+        }
+        if need.gpu || need.activity {
+            now.gpu_live = sample_gpus(&mut self.gpu_pdh);
+        }
+        read.capacity = need.capacity && (refresh || self.capacity_at.is_none_or(|t| t.elapsed() >= need.capacity_period()));
+        if read.capacity {
+            self.volumes = disks();
+            self.capacity_at = Some(Instant::now());
+        } else if !need.capacity {
+            self.capacity_at = None;
+            self.volumes.clear();
+        }
+        if read.capacity || need.activity {
+            now.disks.clone_from(&self.volumes);
+        }
+        if need.activity {
+            self.activity(&mut now.disks);
+        } else {
+            self.drives.clear();
+        }
+        if need.ranking.is_none() {
+            self.process_total = 0;
+            self.per_process.clear();
+        }
+        (now, read)
+    }
+
+    fn sample_nets(&mut self, primary: u32) -> Vec<NetAdapterLive> {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
+        let mut out = Vec::new();
+        let now = Instant::now();
+        let mut ip4: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+        let mut ip6: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+        unsafe {
+            let mut u_tbl = std::ptr::null_mut();
+            if GetUnicastIpAddressTable(AF_UNSPEC, &mut u_tbl).is_ok() && !u_tbl.is_null() {
+                let rows = std::slice::from_raw_parts((*u_tbl).Table.as_ptr(), (*u_tbl).NumEntries as usize);
+                for r in rows {
+                    let idx = r.InterfaceIndex;
+                    let fam = r.Address.si_family;
+                    if fam == AF_INET {
+                        let a = Ipv4Addr::from(u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr));
+                        if !a.is_loopback() && !a.is_unspecified() {
+                            ip4.entry(idx).or_insert_with(|| a.to_string());
+                        }
+                    } else if fam == AF_INET6 {
+                        let b = r.Address.Ipv6.sin6_addr.u.Byte;
+                        let a = Ipv6Addr::from(b);
+                        if !a.is_loopback() && !a.is_unspecified() {
+                            let is_link_local = b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
+                            match ip6.get(&idx) {
+                                None => {
+                                    ip6.insert(idx, a.to_string());
+                                }
+                                Some(prev) if !is_link_local && prev.starts_with("fe80:") => {
+                                    ip6.insert(idx, a.to_string());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                FreeMibTable(u_tbl.cast());
+            }
+            let mut table = std::ptr::null_mut();
+            if GetIfTable2(&mut table).is_ok() && !table.is_null() {
+                let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+                let mut seen = std::collections::HashMap::new();
+                for r in rows {
+                    if r.OperStatus.0 != 1 || (r.Type != 6 && r.Type != 71) {
+                        continue;
+                    }
+                    let is_hw = (r.InterfaceAndOperStatusFlags._bitfield & 1) != 0;
+                    let alias = crate::util::text(&r.Alias);
+                    let desc = crate::util::text(&r.Description);
+                    let is_vmware = alias.starts_with("VMware") || desc.contains("VMware");
+                    if (!is_hw && !is_vmware) || (alias.is_empty() && desc.is_empty()) || alias.starts_with("Local Area Connection*") {
+                        continue;
+                    }
+                    let idx = r.InterfaceIndex;
+                    seen.insert(idx, (r.InOctets, r.OutOctets, now));
+                    let (mut down, mut up) = (0.0, 0.0);
+                    if let Some(&(old_rx, old_tx, prev)) = self.nets.get(&idx) {
+                        let dt = now.duration_since(prev).as_secs_f64().max(0.001);
+                        down = r.InOctets.saturating_sub(old_rx) as f64 / dt;
+                        up = r.OutOctets.saturating_sub(old_tx) as f64 / dt;
+                    }
+                    out.push(NetAdapterLive {
+                        index: idx,
+                        alias,
+                        desc,
+                        conn_type: if r.Type == 71 { "Wi-Fi".into() } else { "Ethernet".into() },
+                        ipv4: ip4.get(&idx).cloned().unwrap_or_default(),
+                        ipv6: ip6.get(&idx).cloned().unwrap_or_default(),
+                        link_speed_bps: r.TransmitLinkSpeed,
+                        down,
+                        up,
+                    });
+                }
+                FreeMibTable(table.cast());
+                self.nets = seen;
+            }
+        }
+        out.sort_by(|a, b| (b.index == primary).cmp(&(a.index == primary)).then_with(|| a.alias.cmp(&b.alias)));
+        out
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -172,10 +326,10 @@ impl Sampler {
                                     o.memory += c.PrivateUsage as u64;
                                     o.count += 1;
                                 }
-                                None => out.push(Process { exe, pid, count: 1, cpu, memory: c.PrivateUsage as u64 }),
+                                None => out.push(Process { exe, pid, count: 1, cpu, gpu: 0.0, memory: c.PrivateUsage as u64 }),
                             }
                         } else {
-                            out.push(Process { exe, pid, count: 1, cpu, memory: c.PrivateUsage as u64 });
+                            out.push(Process { exe, pid, count: 1, cpu, gpu: 0.0, memory: c.PrivateUsage as u64 });
                         }
                     }
                 }
@@ -456,10 +610,13 @@ fn net_ips() -> (String, String, String, String, u64) {
         let mut sz = 0u32;
         let _ = unsafe { GetIpAddrTable(None, &mut sz, false) };
         if sz > 0 {
-            let mut buf = vec![0u8; sz as usize];
-            if unsafe { GetIpAddrTable(Some(buf.as_mut_ptr().cast()), &mut sz, false) } == 0 {
+            let mut buf = vec![0u32; (sz as usize).div_ceil(4)];
+            if unsafe { GetIpAddrTable(Some(buf.as_mut_ptr().cast()), &mut sz, false) } == 0 && sz as usize >= size_of::<u32>() {
                 let tbl = unsafe { &*(buf.as_ptr() as *const MIB_IPADDRTABLE) };
-                let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize) };
+                let header = size_of::<u32>();
+                let max_rows = (buf.len() * 4).saturating_sub(header) / size_of_val(&tbl.table[0]);
+                let n = (tbl.dwNumEntries as usize).min(max_rows);
+                let rows = unsafe { std::slice::from_raw_parts(tbl.table.as_ptr(), n) };
                 if let Some(r) = rows.iter().find(|r| r.dwIndex == idx && r.dwAddr != 0) {
                     v4 = Ipv4Addr::from(u32::from_be(r.dwAddr)).to_string();
                 }
@@ -657,11 +814,12 @@ fn pdh_read_array(counter: isize, format: u32, mut on_item: impl FnMut(&str, u64
     if sz == 0 {
         return;
     }
-    let mut buf = vec![0u8; sz as usize];
-    if unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut sz, &mut cnt, buf.as_mut_ptr()) } != 0 {
+    let mut buf = vec![0u64; (sz as usize).div_ceil(8)];
+    if unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut sz, &mut cnt, buf.as_mut_ptr().cast()) } != 0 {
         return;
     }
-    let items = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const PdhFmtCounterItemW, cnt as usize) };
+    let max_items = (buf.len() * 8) / size_of::<PdhFmtCounterItemW>();
+    let items = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const PdhFmtCounterItemW, (cnt as usize).min(max_items)) };
     for it in items {
         if it.status == 0 && !it.name.is_null() {
             let name = unsafe { it.name.to_string() }.unwrap_or_default();
@@ -948,6 +1106,28 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sampler_skips_unselected_sources_and_refreshes_capacity_on_demand() {
+        let mut sampler = Sampler::default();
+        let mut need = Demand { memory: true, ..Default::default() };
+        let (stats, reads) = sampler.measure(0, need, false);
+        assert!(stats.mem_total > 0);
+        assert_eq!(reads, need);
+        assert!(sampler.net.is_none() && sampler.capacity_at.is_none() && sampler.cpu == (0, 0));
+        need.capacity = true;
+        assert!(sampler.measure(0, need, false).1.capacity);
+        for _ in 0..10 {
+            assert!(!sampler.measure(0, need, false).1.capacity);
+        }
+        need.activity = true;
+        let (_, reads) = sampler.measure(0, need, false);
+        assert!(!reads.capacity && reads.activity);
+        assert!(sampler.measure(0, need, true).1.capacity);
+        let (empty, read) = sampler.measure(0, Demand::default(), false);
+        assert_eq!(empty, Stats::default());
+        assert!(!read.active() && sampler.capacity_at.is_none() && sampler.drives.is_empty());
+    }
+
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

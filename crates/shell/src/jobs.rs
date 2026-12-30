@@ -6,6 +6,7 @@ use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
+use smooth_core::sampling::{Demand, Ranking};
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
@@ -31,10 +32,12 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
+    Unheard(u64),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(Sample),
     Copied(Copied),
+    ReadImage(u32, Option<String>),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -52,16 +55,15 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    Events(u64, Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
-    Limits(u64, Vec<Plan>, Found),
+    Limits(u64, Option<Vec<Plan>>),
     Claude(u64, crate::install::Claude),
     Antigravity(u64, Result<Plan, crate::antigravity::Error>),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
-    /// It is in place, or what went wrong.
-    Updated(Result<(), String>),
+    Updated(Result<crate::update::Outcome, String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
@@ -151,6 +153,7 @@ pub fn clips(link: &Link) -> Sender<()> {
             let from = os::clipboard::owner_program().unwrap_or_default();
             let plain = |kind| Some(Copied { kind, picture: None, small: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
+                os::clipboard::Clip::Text(t) if smooth_core::secrets::looks_secret(&t) => None,
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
                 os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
@@ -182,10 +185,15 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
             std::fs::create_dir_all(&own).ok()?;
             let what = if shot { tr("Screenshot") } else { tr("Picture") };
             let path = own.join(format!("{what} {}.png", date::stamp(os::util::local_now())));
-            match png {
-                Some(b) => smooth_core::store::write_atomic(&path, b).ok()?,
-                None => os::image::save_png(&path, p).ok()?,
-            }
+            let encoded;
+            let data = match png {
+                Some(b) => b,
+                None => {
+                    encoded = os::image::png(p).ok()?;
+                    &encoded
+                }
+            };
+            os::vault::write(&path, data).ok()?;
             path
         }
     };
@@ -197,20 +205,66 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Measures the computer when asked: `Some((by_memory, grouped))` also lists processes.
-pub fn stats(link: &Link) -> Sender<(Option<(bool, bool)>, String)> {
-    let (tx, rx) = channel::<(Option<(bool, bool)>, String)>();
+pub struct StatsRequest {
+    pub epoch: u64,
+    pub need: Demand,
+    pub adapter: String,
+    pub graphics_card: String,
+    pub tasks: Option<(bool, bool)>,
+}
+
+pub struct Sample {
+    pub epoch: u64,
+    pub read: Demand,
+    pub stats: os::stats::Stats,
+    pub top: Option<Vec<os::stats::Process>>,
+    pub adapters: Option<Vec<(u32, String)>>,
+}
+
+pub fn stats(link: &Link) -> Sender<StatsRequest> {
+    let (tx, rx) = channel::<StatsRequest>();
     let link = link.clone();
     thread("stats", move || {
-        let mut s = os::stats::Sampler::default();
-        while let Ok(mut top) = rx.recv() {
-            while let Ok(t) = rx.try_recv() {
-                top = t;
+        let mut sampler = os::stats::Sampler::default();
+        let mut cards = os::gpu::Cards::default();
+        let mut previous = StatsRequest { epoch: 0, need: Demand::default(), adapter: String::new(), graphics_card: String::new(), tasks: None };
+        let mut adapters = Vec::new();
+        let mut listed: Option<Instant> = None;
+        while let Ok(first) = rx.recv() {
+            let request = rx.try_iter().last().unwrap_or(first);
+            let need = request.need;
+            if !need.active() || request.epoch.wrapping_sub(previous.epoch) > 1 || request.adapter != previous.adapter {
+                sampler = os::stats::Sampler::default();
+                listed = None;
             }
-            let (top, adapter) = top;
-            let index = if adapter.is_empty() { 0 } else { os::stats::adapters().into_iter().find(|a| a.1 == adapter).map_or(u32::MAX, |a| a.0) };
-            let now = s.sample_on(index);
-            link.send(Msg::Stats(now, top.map(|(m, grouped)| s.processes(if grouped { 80 } else { 140 }, m, grouped))));
+            if !need.gpu {
+                cards.rest();
+            }
+            if !need.active() {
+                previous = request;
+                continue;
+            }
+            let list = (need.adapters || need.network && !request.adapter.is_empty()) && (need.adapters && !previous.need.adapters || listed.is_none_or(|at| at.elapsed().as_secs() >= 30));
+            if list {
+                adapters = os::stats::adapters();
+                listed = Some(Instant::now());
+            }
+            let index = if !need.network || request.adapter.is_empty() { 0 } else { adapters.iter().find(|a| a.1 == request.adapter).map_or(u32::MAX, |a| a.0) };
+            let (mut stats, read) = sampler.measure(index, need, need.disk_panel && !previous.need.disk_panel);
+            if need.gpu {
+                stats.gpus = cards.sample(need.temperature, &request.graphics_card);
+            }
+            let top = if let Some((m, grouped)) = request.tasks {
+                Some(sampler.processes(if grouped { 80 } else { 140 }, m, grouped))
+            } else {
+                need.ranking.map(|order| match order {
+                    Ranking::Gpu => cards.top(6),
+                    Ranking::Cpu | Ranking::Memory => sampler.top(6, order == Ranking::Memory),
+                })
+            };
+            let adapters = (list && need.adapters).then(|| adapters.clone());
+            link.send(Msg::Stats(Sample { epoch: request.epoch, read, stats, top, adapters }));
+            previous = request;
         }
     });
     tx
@@ -312,17 +366,19 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = match smooth_core::i18n::language() {
-        smooth_core::config::Lang::Pl => "pl",
-        smooth_core::config::Lang::Vi => "vi",
-        _ => "en",
-    };
+    let lang = smooth_core::i18n::language_code();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
-pub fn calendars(link: &Link, urls: Vec<String>) {
+pub fn local_calendar(source: &str) -> Option<&std::path::Path> {
+    let path = std::path::Path::new(source);
+    let local = path.is_absolute() && !source.starts_with(['\\', '/']);
+    (local && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ics"))).then_some(path)
+}
+
+/// Use a complete cached calendar when an online request fails.
+pub fn calendars(link: &Link, request: u64, urls: Vec<String>) {
     let link = link.clone();
     thread("calendars", move || {
         let today = Date::of(os::util::local_now());
@@ -330,18 +386,24 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let _ = std::fs::create_dir_all(&dir);
         let mut all = vec![];
         for u in &urls {
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
-                    t
+            let text = if let Some(path) = local_calendar(u) {
+                ics::read_file(path, 8 << 20).unwrap_or_default()
+            } else if u.starts_with("https://") {
+                let copy = dir.join(format!("{:016x}.ics", hash(u)));
+                match os::web::get(u) {
+                    Ok(t) if ics::whole(&t) && t.lines().any(|l| l.trim().trim_start_matches('\u{feff}').eq_ignore_ascii_case("BEGIN:VCALENDAR")) => {
+                        let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                        t
+                    }
+                    _ => ics::read_file(&copy, 8 << 20).unwrap_or_default(),
                 }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
+            } else {
+                continue;
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        link.send(Msg::Events(request, all));
     });
 }
 fn hash(s: &str) -> u64 {
@@ -367,14 +429,6 @@ pub fn claude(link: &Link, request: u64) {
 }
 fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
-}
-/// What the search for limits came upon.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Found {
-    /// Accounts T3 Code knows; `None` when it is not on this PC.
-    pub t3: Option<usize>,
-    /// Accounts in each source of one's own.
-    pub own: Vec<usize>,
 }
 
 /// Where T3 Code keeps the state of its providers, one file for each.
@@ -405,46 +459,26 @@ pub fn wait(p: &mut std::process::Child, time: Duration) -> Option<bool> {
     }
 }
 
-/// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, request: u64) {
-    let (link, cfg) = (link.clone(), cfg.clone());
+pub fn limits(link: &Link, ticket: u64, source: crate::quota::Source) {
+    use crate::quota::Source;
+    let link = link.clone();
     thread("limits", move || {
-        let mut all = Vec::new();
-        if cfg.codex {
-            all.extend(codex());
-        }
-        let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
-        // It reads all accounts together, so one that stayed behind was removed there.
-        let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
-        t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
-        if cfg.t3 {
-            all.extend(t3);
-        }
-        for s in &cfg.sources {
-            let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
-                false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
-            };
-            found.own.push(own.len());
-            all.extend(own);
-        }
-        link.send(Msg::Limits(request, usage::merge(all), found));
+        let plans = match source {
+            Source::Codex => codex().map(|p| vec![p]),
+            Source::T3 => t3_files().map(|files| {
+                let mut plans: Vec<_> = files.iter().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
+                // T3 writes all its accounts together. Older ones were removed.
+                let newest = plans.iter().map(|p| p.seen).max().unwrap_or(0);
+                plans.retain(|p| p.seen > newest - 86400);
+                plans
+            }),
+            Source::Custom(s) if s.starts_with("https://") => os::web::get(&s).ok().map(|text| usage::own(&text, &s, os::util::now())),
+            Source::Custom(s) => std::fs::read_to_string(&s).ok().map(|text| usage::own(&text, &s, age(s.as_ref()).unwrap_or(0))),
+        };
+        link.send(Msg::Limits(ticket, plans));
     });
 }
-/// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
-    static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
-    let mut kept = KEPT.lock().unwrap();
-    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
-        return k.2.clone();
-    }
-    let text = os::web::get(url).unwrap_or_default();
-    kept.retain(|k| k.0 != url);
-    kept.push((url.into(), Instant::now(), text.clone()));
-    text
-}
+
 fn codex() -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};
     let root = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".codex\sessions");

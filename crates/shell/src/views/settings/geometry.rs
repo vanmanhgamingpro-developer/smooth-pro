@@ -66,7 +66,7 @@ pub(super) fn rows(l: &mut List) {
             widget::anchor(l, i);
         }
     }
-    l.button(tr("Anchor"), "", tr("Reset"), Act::Set(Rc::new(|c| c.bar.geometry.anchors.clear())));
+    l.button(tr("Anchor"), "", tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_anchors())));
     l.button(
         tr("Size and shape"),
         "",

@@ -54,8 +54,12 @@ pub fn turn(was: f32, is: f32) -> Option<Turn> {
 }
 
 impl Window {
+    pub fn estimated(&self, now: i64) -> bool {
+        self.resets_at > 0 && now >= self.resets_at
+    }
+
     fn used_at(&self, now: i64) -> f32 {
-        if self.resets_at > 0 && now >= self.resets_at {
+        if self.estimated(now) {
             0.0
         } else {
             self.used

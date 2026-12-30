@@ -281,6 +281,10 @@ impl Overlay {
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
         }
     }
+    pub fn reserved(&self) -> Option<bool> {
+        self.strip.as_ref()?.reserved(&self.m)
+    }
+
     pub fn forget_strip(&mut self) {
         self.strip = None;
     }
@@ -369,7 +373,7 @@ impl Overlay {
         self.backdrop(st, &places, motion)?;
         let drag = shown.held.as_ref().filter(|(monitor, _)| *monitor == self.m.id).map(|(_, d)| d);
         if let Some(d) = drag {
-            d.preview(&mut places, self.ctx.w);
+            layout::drag_preview(st, &sh, self.ctx, d, &mut places);
         }
         // Short alerts float above the row. They never participate in spacing or drag order.
         if st.home_popup() && panel.is_none() && menu.is_none() && !places.iter().any(|p| p.0 == Island::Pill) {
@@ -457,8 +461,18 @@ impl Overlay {
                 w if in_the_middle(w) => {
                     let mut r = layout::middle(cx.ctx, s);
                     if matches!(w, What::Tasks) {
-                        r.x = (r.x + st.tasks_offset.0).clamp(12.0, (cx.ctx.w - r.w - 12.0).max(12.0));
-                        r.y = (r.y + st.tasks_offset.1).clamp(12.0, (cx.ctx.h - r.h - 12.0).max(12.0));
+                        if st.tasks_maximized {
+                            let top = if st.edge(cx.ctx.monitor) == smooth_core::config::Edge::Top && st.cfg.bar.hide == smooth_core::config::Hide::Never {
+                                crate::layout::strip(st, cx.ctx) + 8.0
+                            } else {
+                                8.0
+                            };
+                            r.x = 8.0;
+                            r.y = top;
+                        } else {
+                            r.x = (r.x + st.tasks_offset.0).clamp(12.0, (cx.ctx.w - r.w - 12.0).max(12.0));
+                            r.y = (r.y + st.tasks_offset.1).clamp(12.0, (cx.ctx.h - r.h - 12.0).max(12.0));
+                        }
                     }
                     r
                 }

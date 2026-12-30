@@ -22,6 +22,8 @@ try {
     dotnet build installer\Smooth.wixproj --no-incremental -c Release "-p:SmoothVersion=$version" "-p:SmoothBinary=$exe" --output "$PSScriptRoot\installer\bin\release"
     if ($LASTEXITCODE -ne 0) { throw 'WiX failed to build the MSI.' }
     $package = "Smooth-Pro-$version-x64.msi"
+    # Rebuilding an MSI invalidates its previous detached signature.
+    if (Test-Path -LiteralPath "out\$package.sig") { Remove-Item -LiteralPath "out\$package.sig" }
     Copy-Item -LiteralPath "installer\bin\release\$package" -Destination "out\$package"
     Get-FileHash "out\$package" -Algorithm SHA256 | Format-List
 }

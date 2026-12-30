@@ -52,7 +52,7 @@ impl PartialEq for Track {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     /// Sessions came or went; look again.
     Sessions,
@@ -68,6 +68,8 @@ pub enum Cmd {
     Other,
     /// Follow the Spotify session when it is available.
     Spotify,
+    /// App identity, or an empty string to follow Windows.
+    Prefer(String),
     Players,
     Preview(u64, Button),
 }
@@ -83,6 +85,31 @@ pub enum Button {
 /// Whether a Windows media session belongs to Spotify.
 pub fn is_spotify(app: &str) -> bool {
     app.to_ascii_lowercase().contains("spotify")
+}
+
+pub fn source_id(app: &str) -> &str {
+    if is_spotify(app) {
+        "Spotify"
+    } else {
+        app
+    }
+}
+
+/// CurrentSessionChanged and SessionsChanged can arrive in either order.
+/// Never send a command to a session that disappeared from the latest list.
+fn session_index(preferred: &str, apps: &[String], current: Option<usize>, playing: impl Fn(usize) -> bool) -> Option<usize> {
+    let current = current.filter(|&i| i < apps.len());
+    if !preferred.is_empty() {
+        let matches = |i: usize| source_id(&apps[i]).eq_ignore_ascii_case(source_id(preferred));
+        if let Some(active) = current.filter(|&i| matches(i)) {
+            return Some(active);
+        }
+        let mut candidates = (0..apps.len()).filter(|&i| matches(i));
+        if let Some(first) = candidates.next() {
+            return Some(if playing(first) { first } else { candidates.find(|&i| playing(i)).unwrap_or(first) });
+        }
+    }
+    current.or_else(|| (0..apps.len()).find(|&i| playing(i))).or_else(|| (!apps.is_empty()).then_some(0))
 }
 
 /// Window previews need only the transport state, even for players that are not current.
@@ -183,7 +210,7 @@ impl Watch {
         let send = |c: Cmd| {
             let tx = tx.clone();
             move || {
-                let _ = tx.send(c);
+                let _ = tx.send(c.clone());
                 Ok(())
             }
         };
@@ -231,6 +258,10 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
 }
 
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
+    start_with_preference(post, post_players, String::new())
+}
+
+pub fn start_with_preference(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, preferred: String) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("media", move || {
@@ -246,7 +277,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             Ok(())
         }));
         let mut watch: Option<Watch> = None;
-        let mut picked: Option<String> = None;
+        let mut picked = preferred;
         let mut song = (String::new(), String::new(), None);
         let mut last: Option<Track> = None;
         let mut cmd = Cmd::Sessions;
@@ -254,9 +285,11 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut players = Vec::new();
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
+        let mut apps = Vec::new();
         loop {
             if cmd == Cmd::Sessions {
-                all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
+                all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_else(|_| m.GetCurrentSession().into_iter().collect());
+                apps = all.iter().map(|s| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default()).collect();
                 // A stale preview click must never control a replacement session.
                 transports = all
                     .iter()
@@ -278,18 +311,24 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     post_players(players.clone());
                 }
             }
-            let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
             if cmd == Cmd::Other && all.len() > 1 {
-                let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
-                picked = Some(name(&all[(at + 1) % all.len()]));
+                let at = watch.as_ref().and_then(|w| all.iter().position(|s| *s == w.session)).unwrap_or(0);
+                picked.clone_from(&apps[(at + 1) % all.len()]);
             }
             if cmd == Cmd::Spotify {
-                picked = all.iter().find(|s| is_spotify(&name(s))).map(name);
+                picked = "Spotify".into();
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Spotify) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+            if let Cmd::Prefer(source) = &cmd {
+                picked.clone_from(source);
+            }
+            if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Spotify | Cmd::Prefer(_)) || watch.is_none() || (cmd == Cmd::Players && !picked.is_empty()) {
+                let current = m.GetCurrentSession().ok();
+                let at = current.as_ref().and_then(|s| all.iter().position(|p| p == s));
+                let selected = session_index(&picked, &apps, at, |i| transports.iter().find(|p| p.session == all[i]).is_some_and(|p| players.iter().any(|state| state.key == p.key && state.playing)));
+                let chosen = selected.map(|i| all[i].clone());
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
+                    song = Default::default();
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     cmd = Cmd::Song;
                 }
@@ -337,4 +376,26 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferred_player_falls_back_and_returns_with_a_new_session() {
+        let mut apps = vec!["chrome.exe".into(), "SpotifyAB.SpotifyMusic_abc!Spotify".into()];
+        assert_eq!(session_index("", &apps, Some(0), |_| true), Some(0));
+        assert_eq!(session_index("Spotify", &apps, Some(0), |_| false), Some(1));
+        apps.pop();
+        assert_eq!(session_index("Spotify", &apps, Some(0), |_| true), Some(0));
+        assert_eq!(session_index("Spotify", &apps, Some(1), |_| true), Some(0));
+        apps.insert(0, "Spotify.exe".into());
+        assert_eq!(session_index("Spotify", &apps, Some(1), |_| false), Some(0));
+        apps.push("CHROME.EXE".into());
+        assert_eq!(session_index("chrome.exe", &apps, Some(0), |i| i == 2), Some(2));
+        assert_eq!(session_index("chrome.exe", &apps, Some(1), |i| i == 2), Some(1));
+        assert_eq!(session_index("missing", &apps, None, |i| i == 2), Some(2));
+        assert_eq!(session_index("Spotify", &[], None, |_| true), None);
+    }
 }

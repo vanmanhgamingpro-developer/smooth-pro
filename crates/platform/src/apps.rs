@@ -12,7 +12,9 @@ use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
@@ -56,7 +58,50 @@ fn own_targets(v: Vec<(App, bool)>) -> Vec<App> {
         .collect()
 }
 
-/// Everything in the Start menu's app list.
+/// The shortcuts on the desktop, the user's own and those for everybody.
+fn shortcuts(dir: &Path) -> Vec<PathBuf> {
+    let ours = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"));
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).filter(ours).collect();
+    v.sort();
+    v
+}
+fn desktops() -> impl Iterator<Item = PathBuf> {
+    [&FOLDERID_Desktop, &FOLDERID_PublicDesktop].into_iter().filter_map(known_dir)
+}
+/// Many games put a shortcut there and none into the Start menu.
+fn on_desktop() -> Vec<(App, bool)> {
+    let found = desktops().flat_map(|d| shortcuts(&d)).filter_map(|path| {
+        let id = path.to_string_lossy().into_owned();
+        let app = App { name: path.file_stem()?.to_string_lossy().into_owned(), ..Default::default() };
+        if path.extension()?.eq_ignore_ascii_case("url") {
+            return starts_a_game(&crate::util::read(&path)?).then_some((App { id, ..app }, false));
+        }
+        let i = item(&id).ok()?.cast::<IShellItem2>().ok()?;
+        let target = prop(&i, &PKEY_Link_TargetParsingPath);
+        // Asking for a file on the network could wake a computer that sleeps.
+        let program = target.to_lowercase().ends_with(".exe") && !target.starts_with("\\\\") && Path::new(&target).is_file();
+        program.then(|| (App { id, target, ..app }, !prop(&i, &PKEY_Link_Arguments).is_empty()))
+    });
+    found.collect()
+}
+/// Launchers have addresses of their own, such as `com.epicgames.launcher://`. The games of Steam come from Steam.
+fn starts_a_game(url: &str) -> bool {
+    let link = url.lines().find_map(|l| l.trim().strip_prefix("URL=")).unwrap_or_default().to_lowercase();
+    link.split_once("://").is_some_and(|(scheme, _)| !matches!(scheme, "" | "http" | "https" | "file" | "ftp" | "steam"))
+}
+/// Without those that go by the name of a known app, or only start the program of one.
+fn new_ones(known: &[(App, bool)], found: Vec<(App, bool)>) -> Vec<(App, bool)> {
+    let same = |a: &str, b: &str| !a.is_empty() && a.to_lowercase() == b.to_lowercase();
+    let mut out: Vec<(App, bool)> = vec![];
+    for (a, args) in found {
+        if !known.iter().chain(&out).any(|(k, _)| same(&a.name, &k.name) || !args && same(&a.target, &k.target)) {
+            out.push((a, args));
+        }
+    }
+    out
+}
+
+/// Everything in the Start menu's app list and the shortcuts on the desktop.
 pub fn installed() -> Vec<App> {
     let read = || -> Result<Vec<(App, bool)>> {
         unsafe {
@@ -84,7 +129,9 @@ pub fn installed() -> Vec<App> {
             Ok(out)
         }
     };
-    let mut v = own_targets(read().unwrap_or_default());
+    let mut apps = read().unwrap_or_default();
+    apps.extend(new_ones(&apps, on_desktop()));
+    let mut v = own_targets(apps);
     // Manuals and web links next to programs only get in the way.
     v.retain(|a| {
         let t = a.target.to_lowercase();
@@ -295,6 +342,40 @@ pub fn sender_name(id: &str) -> String {
     let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "DisplayName"));
     own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@')).or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) }).unwrap_or_default()
 }
+/// Only use the notification activator registered by this particular sender.
+pub fn listener(id: &str) -> Option<GUID> {
+    if id.is_empty() || id.contains(['\\', '/', '\0']) {
+        return None;
+    }
+    let key = format!(r"Software\Classes\AppUserModelId\{id}");
+    if let Some(c) = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| class(&reg_text(root, &key, "CustomActivator")?)) {
+        return Some(c);
+    }
+    if let Some((_, app)) = id.split_once('!') {
+        let place = prop(&item(id).ok()?.cast().ok()?, &PACKAGE_PLACE);
+        if place.is_empty() {
+            return None;
+        }
+        return class(&smooth_core::toast::listener(&crate::util::read(Path::new(&place).join("AppxManifest.xml"))?, app)?);
+    }
+    fn find(at: &Path, id: &str, depth: u32) -> Option<GUID> {
+        let (folders, files): (Vec<_>, Vec<_>) = std::fs::read_dir(at).ok()?.flatten().map(|f| f.path()).partition(|p| p.is_dir());
+        let own = files.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).find_map(|p| {
+            // Windows takes its time with each. Most of them do not even have the name in them.
+            let name: Vec<u8> = id.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            std::fs::read(p).ok()?.windows(name.len()).any(|b| b == name).then_some(())?;
+            let i: IShellItem2 = item(&p.to_string_lossy()).ok()?.cast().ok()?;
+            unsafe { i.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID) }.ok().filter(|_| prop(&i, &PKEY_AppUserModel_ID) == id)
+        });
+        own.or_else(|| folders.iter().filter(|_| depth < 5).find_map(|f| find(f, id, depth + 1)))
+    }
+    [&FOLDERID_Programs, &FOLDERID_CommonPrograms].into_iter().filter_map(known_dir).find_map(|d| find(&d, id, 0))
+}
+/// Written with or without the braces around it.
+fn class(s: &str) -> Option<GUID> {
+    let digits: String = s.trim().trim_start_matches('{').trim_end_matches('}').split('-').collect();
+    (digits.len() == 32).then(|| u128::from_str_radix(&digits, 16).ok()).flatten().map(GUID::from_u128)
+}
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");
@@ -413,15 +494,16 @@ fn link_target(lnk: &str) -> Option<String> {
 }
 
 /// Read a shortcut without resolving it, following it or launching its target.
-pub fn link_command(at: &Path) -> Result<(PathBuf, String)> {
+pub fn link_command(at: &Path) -> Result<(PathBuf, String, u32)> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.cast::<IPersistFile>()?.Load(&HSTRING::from(at.as_os_str()), STGM_READ)?;
         let mut path = [0u16; 1024];
         let mut args = [0u16; 1024];
-        link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        let mut cached = windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW::default();
+        link.GetPath(&mut path, &mut cached, SLGP_RAWPATH.0 as u32)?;
         link.GetArguments(&mut args)?;
-        Ok((crate::util::text(&path).into(), crate::util::text(&args)))
+        Ok((crate::util::text(&path).into(), crate::util::text(&args), cached.nFileSizeLow))
     }
 }
 
@@ -441,12 +523,22 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
 
 enum Source {
     Dir(HANDLE),
+    /// Files come and go there all day, so only the shortcuts among them are news.
+    Desktop(HANDLE, PathBuf, Vec<PathBuf>),
     Reg(HKEY, HANDLE),
 }
 impl Source {
     fn dir(path: &Path, subtree: bool) -> Option<Source> {
+        Source::changes(path, subtree).map(Source::Dir)
+    }
+    fn desktop(path: PathBuf) -> Option<Source> {
+        let h = Source::changes(&path, false)?;
+        let there = shortcuts(&path);
+        Some(Source::Desktop(h, path, there))
+    }
+    fn changes(path: &Path, subtree: bool) -> Option<HANDLE> {
         let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
-        (!h.is_invalid()).then_some(Source::Dir(h))
+        (!h.is_invalid()).then_some(h)
     }
     fn reg(root: HKEY, path: &str) -> Option<Source> {
         unsafe {
@@ -461,15 +553,21 @@ impl Source {
         }
     }
     fn handle(&self) -> HANDLE {
-        match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
+        match self {
+            Source::Dir(h) | Source::Desktop(h, ..) | Source::Reg(_, h) => *h,
         }
+    }
+    /// Has something happened that matters?
+    fn news(&mut self) -> bool {
+        let Source::Desktop(_, path, was) = self else { return true };
+        let now = shortcuts(path);
+        std::mem::replace(was, now) != *was
     }
     fn arm(&self) -> bool {
         unsafe {
-            match *self {
-                Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
+            match self {
+                Source::Dir(h) | Source::Desktop(h, ..) => FindNextChangeNotification(*h).is_ok(),
+                Source::Reg(key, event) => RegNotifyChangeKeyValue(*key, false, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(*event), true).is_ok(),
             }
         }
     }
@@ -477,14 +575,14 @@ impl Source {
 impl Drop for Source {
     fn drop(&mut self) {
         unsafe {
-            match *self {
-                Source::Dir(h) => {
-                    let _ = FindCloseChangeNotification(h);
+            match self {
+                Source::Dir(h) | Source::Desktop(h, ..) => {
+                    let _ = FindCloseChangeNotification(*h);
                 }
                 Source::Reg(key, event) => {
                     // Cancel any pending notification on the key before closing its event handle.
-                    let _ = RegCloseKey(key);
-                    let _ = CloseHandle(event);
+                    let _ = RegCloseKey(*key);
+                    let _ = CloseHandle(*event);
                 }
             }
         }
@@ -509,10 +607,13 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
         if i >= sources.len() {
             break;
         }
-        if !sources[i].arm() {
+        let (goes_on, news) = (sources[i].arm(), sources[i].news());
+        if !goes_on {
             sources.remove(i);
         }
-        post(());
+        if news {
+            post(());
+        }
     }
 }
 
@@ -525,6 +626,7 @@ pub fn watch(post: Post<()>) {
                 sources.extend(Source::dir(&dir, true));
             }
         }
+        sources.extend(desktops().filter_map(Source::desktop));
         for dir in steam_dirs() {
             sources.extend(Source::dir(&dir, false));
         }
@@ -545,6 +647,43 @@ mod tests {
         let cmd = format!("{}\\system32\\cmd.exe", std::env::var("SystemRoot").unwrap());
         let v = own_targets(vec![(a("Build prompt", &cmd), true), (a("Mail", r"C:\B\brave.exe"), true), (a("Brave", r"C:\B\brave.exe"), false), (a("Discord", r"C:\D\Update.exe"), true)]);
         assert_eq!(v.iter().map(|a| a.target.is_empty()).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+    #[test]
+    fn the_desktop_adds_only_what_is_new() {
+        let a = |n: &str, t: &str, args| (App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() }, args);
+        let known = [a("Launcher", r"D:\L\Launcher.exe", false), a("Mail", "", false)];
+        let found = vec![
+            a("Play the game", r"D:\G\Game.exe", false),
+            a("Start it", r"d:\l\launcher.exe", false),
+            a("mail", r"C:\M\m.exe", false),
+            a("Another profile", r"D:\L\Launcher.exe", true),
+            a("The game again", r"D:\G\Game.exe", false),
+            a("A link", "", false),
+        ];
+        let names: Vec<_> = new_ones(&known, found).into_iter().map(|a| a.0.name).collect();
+        assert_eq!(names, ["Play the game", "Another profile", "A link"]);
+    }
+    #[test]
+    fn only_links_of_launchers_are_games() {
+        assert!(starts_a_game("[InternetShortcut]\r\nIconIndex=0\r\nURL=com.epicgames.launcher://apps/x?action=launch\r\n"));
+        for other in ["https://example.com", "HTTP://example.com", "file:///C:/a.exe", "steam://rungameid/1", "://x", r"C:\a.exe", ""] {
+            assert!(!starts_a_game(&format!("[InternetShortcut]\nURL={other}")), "{other}");
+        }
+        assert!(!starts_a_game("BASEURL=game://x"));
+    }
+    #[test]
+    fn other_files_on_the_desktop_are_no_news() {
+        let dir = std::env::temp_dir().join(format!("smooth-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Source::desktop(dir.clone()).unwrap();
+        std::fs::write(dir.join("a.png"), "").unwrap();
+        assert!(!s.news());
+        std::fs::write(dir.join("Game.LNK"), "").unwrap();
+        assert!(s.news() && !s.news());
+        drop(s);
+        std::fs::remove_file(dir.join("a.png")).unwrap();
+        std::fs::remove_file(dir.join("Game.LNK")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn dir_watcher_hears_added_and_removed_shortcuts() {

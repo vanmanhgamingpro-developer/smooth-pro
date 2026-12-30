@@ -43,13 +43,42 @@ fn startup_link() -> windows::core::Result<PathBuf> {
 }
 const STARTUP_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 
-fn startup_disabled() -> bool {
-    util::reg_bytes(HKEY_CURRENT_USER, STARTUP_APPROVED, STARTUP_NAME).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+pub fn startup_disabled() -> bool {
+    let (key, name) = if cfg!(feature = "msi") { (STARTUP_APPROVED, STARTUP_NAME) } else { (APPROVED, APP) };
+    util::reg_bytes(HKEY_CURRENT_USER, key, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+}
+
+/// ShellLink expands 8.3 directory names, even if the executable was launched
+/// with a short path. Expand only our own path, never follow a shortcut target.
+fn matches_startup_program(target: &Path, program: &Path) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    let target = target.as_os_str();
+    if target.eq_ignore_ascii_case(program.as_os_str()) {
+        return true;
+    }
+    let mut long = [0u16; 1024];
+    let n = unsafe { GetLongPathNameW(&HSTRING::from(program.as_os_str()), Some(&mut long)) } as usize;
+    n > 0 && n < long.len() && target.eq_ignore_ascii_case(std::ffi::OsString::from_wide(&long[..n]))
+}
+
+fn startup_target(link: &Path, program: &Path) -> Option<(String, u32)> {
+    let (target, args, cached_size) = apps::link_command(link).ok()?;
+    matches_startup_program(&target, program).then_some((args, cached_size))
 }
 
 fn startup_args(link: &Path, program: &Path) -> Option<String> {
-    let (target, args) = apps::link_command(link).ok()?;
-    target.as_os_str().eq_ignore_ascii_case(program.as_os_str()).then_some(args)
+    startup_target(link, program).map(|(args, _)| args)
+}
+
+/// MSI replaces smooth.exe in place. A shortcut made for a previous binary can still have the right path and arguments.
+fn stale_shortcut(link: &Path, program: &Path, cached_size: u32) -> bool {
+    let Ok(binary) = program.metadata() else { return false };
+    if cached_size != 0 && cached_size != binary.len() as u32 {
+        return true;
+    }
+    let modified = |path: &Path| path.metadata().ok()?.modified().ok();
+    modified(link).zip(binary.modified().ok()).is_some_and(|(saved, built)| saved < built)
 }
 
 fn write_startup(link: &Path, program: &Path) -> Done {
@@ -67,7 +96,7 @@ fn write_startup(link: &Path, program: &Path) -> Done {
 /// A disabled entry in Windows Startup Apps always takes precedence.
 pub fn restore_autostart(opted_in: bool) -> bool {
     let program = exe();
-    let installed = program.as_os_str().eq_ignore_ascii_case(home().join("smooth.exe").as_os_str());
+    let installed = matches_startup_program(&home().join("smooth.exe"), &program);
     if !cfg!(feature = "msi") || !installed || std::env::var_os("SMOOTH_HOME").is_some() || startup_disabled() {
         return false;
     }
@@ -76,10 +105,11 @@ pub fn restore_autostart(opted_in: bool) -> bool {
 }
 
 fn repair_startup(link: &Path, program: &Path, opted_in: bool) -> bool {
-    match startup_args(link, program).as_deref() {
-        Some(STARTUP) => true,
+    let target = startup_target(link, program);
+    match target.as_ref().map(|(args, size)| (args.as_str(), *size)) {
+        Some((STARTUP, size)) => !stale_shortcut(link, program, size) || write_startup(link, program).is_ok(),
         // Versions through 1.0.7 started the installed copy with no arguments.
-        Some("") => write_startup(link, program).is_ok(),
+        Some(("", _)) => write_startup(link, program).is_ok(),
         _ if opted_in => write_startup(link, program).is_ok(),
         _ => false,
     }
@@ -89,8 +119,7 @@ pub fn autostart() -> bool {
     if cfg!(feature = "msi") {
         return !startup_disabled() && startup_link().is_ok_and(|p| matches!(startup_args(&p, &exe()).as_deref(), Some("" | STARTUP)));
     }
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    !startup_disabled() && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
     if cfg!(feature = "msi") {
@@ -117,7 +146,7 @@ pub fn set_autostart(on: bool) -> Done {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     folder("LOCALAPPDATA", r"Programs\Smooth Pro")
 }
 fn shortcut() -> PathBuf {
@@ -129,6 +158,10 @@ pub fn stop(file: &Path) -> Done {
     if let Some(pid) = call(Call::Quit) {
         crate::guard::ended(pid, Duration::from_secs(10));
     }
+    wait_until_free(file)
+}
+
+pub(crate) fn wait_until_free(file: &Path) -> Done {
     // The detached watchdog finishes restoring Explorer after the main window exits.
     for _ in 0..60 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
@@ -478,7 +511,7 @@ mod tests {
     #[test]
     fn startup_shortcut_migration_and_repair_respect_opt_in() {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let dir = std::env::temp_dir().join(format!("smooth-startup-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("Smooth Pro startup {}", std::process::id()));
         let link = dir.join(STARTUP_NAME);
         let program = std::env::current_exe().unwrap();
         assert!(!repair_startup(&link, &program, false));
@@ -495,6 +528,26 @@ mod tests {
         apps::write_link(&link, &program.to_string_lossy(), "", "Smooth Pro").unwrap();
         assert!(repair_startup(&link, &program, false));
         assert_eq!(startup_args(&link, &program).as_deref(), Some(STARTUP));
+        // Replace the binary without changing the path, as an MSI upgrade does.
+        let upgraded = dir.join("smooth.exe");
+        std::fs::write(&upgraded, b"first").unwrap();
+        let short = PathBuf::from(util::short_path(&upgraded));
+        write_startup(&link, &short).unwrap();
+        assert_eq!(startup_args(&link, &upgraded).as_deref(), Some(STARTUP));
+        assert!(startup_args(&link, &program).is_none());
+        std::fs::write(&upgraded, b"second generation").unwrap();
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&link).unwrap().set_modified(earlier).unwrap();
+        assert!(stale_shortcut(&link, &upgraded, 5));
+        assert!(repair_startup(&link, &upgraded, true));
+        let (args, size) = startup_target(&link, &upgraded).unwrap();
+        assert_eq!(args, STARTUP);
+        assert_eq!(startup_args(&link, &short).as_deref(), Some(STARTUP));
+        assert!(!stale_shortcut(&link, &upgraded, size));
+        let saved = std::fs::metadata(&link).unwrap().modified().unwrap();
+        assert!(repair_startup(&link, &upgraded, true));
+        assert_eq!(std::fs::metadata(&link).unwrap().modified().unwrap(), saved);
+        std::fs::remove_file(&upgraded).unwrap();
         std::fs::remove_file(&link).unwrap();
         std::fs::remove_dir(dir).unwrap();
         unsafe { windows::Win32::System::Com::CoUninitialize() };

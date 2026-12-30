@@ -1,10 +1,10 @@
 # AUDIT_REPORT.md — SMOOTH PRO FULL PROJECT AUDIT & REPAIR
 
-**Ngày kiểm toán:** 2026-12-29  
+**Ngày kiểm toán:** 2026-12-30  
 **Repository:** `https://github.com/vanmanhgamingpro-developer/smooth-pro-bakup` (fork/backup của `100dayvibecoding/smooth-pro`)  
-**Commit nền trước kiểm toán:** `f05ee80` (branch `main`)  
+**Commit nền trước kiểm toán:** `7ffad15` (branch `main`) + đồng bộ upstream `v1.2.0` (`485b065`)  
 **Toolchain:** `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0 (6b5fa4792 2026-12-16)`  
-**Phiên bản workspace:** `1.0.8` (Edition `2021`, `rust-version = "1.90"`)
+**Phiên bản workspace:** `1.2.0` (Edition `2021`, `rust-version = "1.90"`)
 
 ---
 
@@ -17,7 +17,13 @@
      - `WinHttpCrackUrl` nếu gặp URL không có path có thể trả `lpszUrlPath.0` null hoặc ngoài vùng cấp phát; `offset_from` trực tiếp trên con trỏ chưa kiểm tra là Undefined Behavior.
      - Khi phản hồi vượt quá `limit` (`8 MiB` mặc định hoặc `LARGEST`), vòng lặp đọc chỉ `break` và trả về `Ok(out)` bị cắt xén thay vì báo lỗi.
      - Đã thêm kiểm tra con trỏ `p >= wide.as_ptr() && p <= wide.as_ptr_range().end` (fallback `"/"`), trả `Err(E_OUTOFMEMORY)` khi vượt quá `limit`, và bổ sung unit test `web::tests::rejects_plain_http`.
-- **Tình trạng sau sửa:** Toàn bộ workspace biên dịch sạch với `RUSTFLAGS="-Dwarnings"`, `cargo fmt --all -- --check` đạt, `cargo clippy --workspace --all-targets --all-features --locked` đạt (0 cảnh báo), `cargo test --workspace --all-features --locked` đạt **244 passed, 0 failed, 1 ignored**, và `cargo build -p smooth-shell --profile fast` thành công.
+  2. **[ĐÃ SỬA] [ĐÃ KIỂM THỬ] Căn chỉnh bộ nhớ (alignment) & giới hạn slice trong `crates/platform/src/stats.rs`:**
+     - `pdh_read_array` dùng `Vec<u8>` (1-byte aligned) ép kiểu sang `*const PdhFmtCounterItemW` (8-byte aligned) và `from_raw_parts(..., cnt as usize)` không kiểm tra giới hạn buffer. Đã đổi sang `vec![0u64; (sz as usize).div_ceil(8)]` và giới hạn `cnt` theo `max_items`.
+     - `net_ips` (`GetIpAddrTable`) dùng `Vec<u8>` ép kiểu sang `*const MIB_IPADDRTABLE` (4-byte aligned) không kiểm tra kích thước tối thiểu / giới hạn `dwNumEntries`. Đã đổi sang `vec![0u32; (sz as usize).div_ceil(4)]`, kiểm tra `sz >= size_of::<u32>()` và giới hạn `dwNumEntries` theo `max_rows`.
+  3. **[ĐÃ SỬA] [ĐÃ KIỂM THỬ] Rò rỉ tài nguyên GDI `HBITMAP` & `HGLOBAL` khi lỗi trong `crates/platform/src/clipboard.rs`:**
+     - Trong `dib()`, nếu `image::from_hbitmap(bmp)` trả `None`, `DeleteObject(bmp.into())` bị bỏ qua gây rò rỉ GDI handle. Đã sửa để luôn gọi `DeleteObject` trước `?`.
+     - Trong `put()`, nếu `GlobalLock` trả null hoặc `SetClipboardData` thất bại, `HGLOBAL` không được giải phóng. Đã bổ sung `GlobalFree(Some(g))` ở các nhánh lỗi.
+- **Tình trạng sau sửa:** Toàn bộ workspace (`1.2.0` + custom) biên dịch sạch với `RUSTFLAGS="-Dwarnings"`, `cargo fmt --all -- --check` đạt, `cargo clippy --workspace --all-targets --all-features --locked` đạt (0 cảnh báo), `cargo test --workspace --all-features --locked` đạt **383 passed, 0 failed, 3 ignored**, và `cargo build --release -p smooth-shell --locked` + `cargo build --release --locked -p smooth-shell --features msi` thành công.
 
 ---
 
@@ -42,6 +48,9 @@
 | AUD-01 | `crates/platform/src/web.rs:48-55` | P1 — HIGH | `wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0)` không kiểm tra con trỏ null / giới hạn buffer trước `from_raw_parts` | Kiểm tra `!p.is_null() && p >= wide.as_ptr() && p <= wide.as_ptr_range().end`, fallback `"/"` | **[ĐÃ SỬA] [ĐÃ KIỂM THỬ]** |
 | AUD-02 | `crates/platform/src/web.rs:66-76` | P2 — MEDIUM | Khi `out.len() > limit`, vòng lặp `break` và trả về `Ok(out)` bị cắt cụt âm thầm | Kiểm tra `out.len().saturating_add(n as usize) > limit` và trả `Err(Error::new(E_OUTOFMEMORY, ...))` | **[ĐÃ SỬA] [ĐÃ KIỂM THỬ]** |
 | AUD-03 | `crates/platform/src/web.rs` | P3 — LOW | Thiếu unit test xác minh từ chối giao thức `http://` không mã hóa | Thêm test `web::tests::rejects_plain_http` | **[ĐÃ SỬA] [ĐÃ KIỂM THỬ]** |
+| AUD-04 | `crates/platform/src/stats.rs:656-667` | P1 — HIGH | `pdh_read_array` dùng `Vec<u8>` ép kiểu sang `*const PdhFmtCounterItemW` (8-byte alignment) và thiếu kiểm tra giới hạn `cnt` | Dùng `vec![0u64; ...]` và giới hạn `cnt` theo `max_items` | **[ĐÃ SỬA] [ĐÃ KIỂM THỬ]** |
+| AUD-05 | `crates/platform/src/stats.rs:456-468` | P2 — MEDIUM | `net_ips` dùng `Vec<u8>` ép kiểu sang `*const MIB_IPADDRTABLE` (4-byte alignment) và thiếu kiểm tra `sz` / `dwNumEntries` | Dùng `vec![0u32; ...]` và kiểm tra `sz` + `max_rows` | **[ĐÃ SỬA] [ĐÃ KIỂM THỬ]** |
+| AUD-06 | `crates/platform/src/clipboard.rs:167-210` | P2 — MEDIUM | `dib()` rò rỉ `HBITMAP` khi `from_hbitmap` trả `None`; `put()` rò rỉ `HGLOBAL` khi `GlobalLock` null hoặc `SetClipboardData` lỗi | Luôn gọi `DeleteObject(bmp.into())` trước `?`; gọi `GlobalFree(Some(g))` ở các nhánh lỗi | **[ĐÃ SỬA] [ĐÃ KIỂM THỬ]** |
 
 ---
 
@@ -84,8 +93,9 @@ Các lệnh đã chạy sau lần chỉnh sửa cuối cùng:
 |---|---|---|
 | `cargo fmt --all -- --check` | **PASS** | Định dạng chuẩn toàn workspace |
 | `RUSTFLAGS="-Dwarnings" cargo clippy --workspace --all-targets --all-features --locked --keep-going` | **PASS** | 0 lỗi, 0 cảnh báo |
-| `cargo test --workspace --all-features --locked` | **PASS** | `smooth-core`: 130 + 6 passed; `smooth-motion`: 6 passed; `smooth-platform`: 37 passed (1 ignored); `smooth-shapes`: 4 passed; `smooth-shell`: 61 passed. **Tổng: 244 passed, 0 failed, 1 ignored** |
-| `cargo build -p smooth-shell --profile fast` | **PASS** | Biên dịch thành công trong 58.58s |
+| `cargo test --workspace --all-features --locked` | **PASS** | `smooth-core`: 232 + 6 passed; `smooth-motion`: 6 passed; `smooth-platform`: 51 passed (3 ignored); `smooth-shapes`: 4 passed; `smooth-shell`: 84 passed. **Tổng: 383 passed, 0 failed, 3 ignored** |
+| `cargo build --release -p smooth-shell --locked` | **PASS** | Biên dịch thành công (`2m 07s`) |
+| `cargo build --release --locked -p smooth-shell --features msi` | **PASS** | Biên dịch thành công (`1m 04s`), `smooth.exe --version` -> `Smooth Pro 1.2.0` |
 
 ---
 
@@ -116,7 +126,11 @@ Các lệnh đã chạy sau lần chỉnh sửa cuối cùng:
 ## I. Modified Files
 
 - `crates/platform/src/web.rs`: Sửa lỗi kiểm tra con trỏ `lpszUrlPath` trong `WinHttpCrackUrl`, trả lỗi `E_OUTOFMEMORY` khi vượt quá `limit` thay vì cắt cụt âm thầm, thêm unit test `rejects_plain_http`.
-- `AUDIT_REPORT.md`: Tạo báo cáo kiểm toán toàn diện.
+- `crates/platform/src/stats.rs`: Đảm bảo 8-byte alignment (`Vec<u64>`) và bounds check cho `pdh_read_array`; đảm bảo 4-byte alignment (`Vec<u32>`) và bounds check cho `GetIpAddrTable`; bổ sung `sample_nets` qua `GetUnicastIpAddressTable` + `GetIfTable2` để lấy đầy đủ các card mạng hoạt động (`Ethernet`, `Wi-Fi`, `VMware VMnet1/VMnet8`, IPv4/IPv6, tốc độ liên kết).
+- `crates/platform/src/clipboard.rs`: Đảm bảo giải phóng GDI `HBITMAP` trước `?` trong `dib()` và `GlobalFree` khi lỗi trong `put()`.
+- `Cargo.toml`: Bật feature `Win32_Networking_WinSock` cho `windows` crate để truy vấn địa chỉ IPv4/IPv6 từng adapter.
+- `crates/shell/src/state.rs`, `crates/shell/src/app.rs`, `crates/shell/src/views/widgets.rs`: Lưu lịch sử lưu lượng từng card mạng (`net_hist`) và hiển thị đầy đủ danh sách adapter cùng biểu đồ/thông số chi tiết trong Task Manager → Hiệu năng.
+- `AUDIT_REPORT.md`: Cập nhật báo cáo kiểm toán toàn diện.
 
 ---
 

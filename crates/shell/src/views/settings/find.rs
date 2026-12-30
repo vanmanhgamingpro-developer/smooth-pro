@@ -19,6 +19,10 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
     };
     use Page::*;
     for (p, name, keywords) in [
+        (Updates, "Updates", "update release version phiên bản cập nhật tải về MSI GitHub aktualizacje"),
+        (Updates, "Check automatically", "automatic updates tự kiểm tra cập nhật tự động"),
+        (Updates, "Update notifications", "notification thông báo cập nhật"),
+        (Diagnostics, "Diagnostics", "chẩn đoán kiểm tra lỗi báo cáo startup taskbar build windows dpi status diagnostyka"),
         (Look, "Background opacity", "độ mờ trong suốt transparency kính nền alpha przezroczystość"),
         (Look, "Background colour", "màu nền color HEX tint"),
         (Look, "Wallpaper blur", "blur làm mờ kính live hình nền rozmycie"),
@@ -45,8 +49,8 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
         (Bar, "Touch screen edges", "sát mép màn hình không hở edge to edge"),
         (Bar, "Square corners", "góc vuông bỏ bo góc không tròn"),
         (Bar, "Space between tiles", "khoảng cách nút"),
-        (Bar, "Resource cluster", "gộp cpu ram disk network ai tài nguyên cluster"),
-        (Bar, "Cluster contents", "ẩn hiện cpu ram disk network ai metric"),
+        (Bar, "Resource cluster", "gộp cpu ram gpu disk network ai tài nguyên cluster"),
+        (Bar, "Cluster contents", "ẩn hiện cpu ram gpu disk network ai metric"),
         (Bar, "Network icon", "ẩn hiện mạng network status"),
         (Bar, "Battery icon", "ẩn hiện pin sạc battery charging"),
         (Bar, "Lock dragging on the taskbar", "kéo thả thứ tự sắp xếp order drag"),
@@ -74,7 +78,11 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
         (Home, "Show name in Home panel", "lời chào tên"),
         (Context, "Presentation mode", "trình chiếu chia sẻ riêng tư"),
         (Context, "Screens", "màn hình monitor"),
+        (Look, "Compare full presets", "so sánh mẫu giao diện màn hình preset preview"),
         (Context, "Automatic appearance", "quy tắc pin thay đổi giao diện ban đêm"),
+        (Privacy, "Remember what I copy", "clipboard win v copy sao chép lưu lịch sử ảnh qr ocr"),
+        (Privacy, "History size", "clipboard giới hạn số mục 50 150 500"),
+        (Privacy, "Clear unpinned items", "clipboard lịch sử xóa tự động ngày retention"),
         (General, "Language", "ngôn ngữ tiếng việt"),
         (General, "Start with Windows", "khởi động cùng windows tự chạy startup autostart"),
         (Keys, "Alt+Tab", "alt tab đóng cửa sổ chuyển cửa sổ switcher close"),
@@ -89,12 +97,17 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
     ] {
         add(p, name, keywords, None);
     }
+    if cfg!(feature = "msi") {
+        add(Updates, "Download in the background", "auto download tải nền MSI cập nhật", None);
+    }
+    add(Widgets, "Preferred player", "spotify nhạc ưu tiên nguồn phát player", Some(Island::Media));
     for &i in widget::TILES {
         let extra = match i {
             Island::Disk => "disk drive ổ đĩa dung lượng",
             Island::Network => "network tốc độ mạng upload download mbps",
             Island::Bluetooth => "bluetooth pin chuột tai nghe battery mouse headset device",
             Island::Cpu => "cpu bộ xử lý đồ thị",
+            Island::Gpu => "gpu đồ họa vram card nhiệt độ graphics temperature",
             Island::Memory => "ram bộ nhớ đồ thị",
             Island::Ai => "codex claude ai reset hạn mức",
             _ => island_name(i),
@@ -130,6 +143,8 @@ fn common_queries_reach_their_controls() {
         ("tắt popup", "Home popups"),
         ("giu cho", "Keep space for the bar"),
         ("tu chay", "Start with Windows"),
+        ("cập nhật", "Updates"),
+        ("automatic updates", "Check automatically"),
         ("alt tab", "Alt+Tab"),
         ("agy", "Antigravity"),
         ("claude", "Claude Code"),

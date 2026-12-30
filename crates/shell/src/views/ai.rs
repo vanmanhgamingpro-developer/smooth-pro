@@ -1,7 +1,8 @@
 //! Provider avatars, the quota panel and the small meters shared with its settings.
-use super::bar::{load_color, load_track, percent, utc};
+use super::bar::{load_color, load_track, utc};
 use crate::antigravity::Error;
 use crate::install::Claude;
+use crate::quota::Source;
 use crate::state::{Act, IconRef, Page, State, What};
 use crate::ui::{g, letter, Kind, Ui};
 use smooth_core::color::{rgb, Color};
@@ -108,7 +109,7 @@ impl Layout {
 
     fn height(&self, p: &Plan, now: i64) -> f32 {
         let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8;
-        self.pad * 2.0 + self.head + p.windows.len().div_ceil(self.columns) as f32 * self.row + lines as f32 * LINE
+        self.pad * 2.0 + self.head + LINE + p.windows.len().div_ceil(self.columns) as f32 * self.row + lines as f32 * LINE
     }
 }
 
@@ -140,15 +141,8 @@ pub fn panel(ui: &mut Ui, mut a: Rect) {
     let mut head = a.cut_top(34.0);
     let gear = head.cut_right(30.0).offset(0.0, -4.0);
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai))).tip = Some(tr("AI limits").into());
-    if st.cfg.ai.antigravity || st.claude.linked() {
-        let refresh = head.cut_right(34.0).offset(0.0, -4.0);
-        if source.busy {
-            ui.p.icon(g::CLOCK, refresh, 14.0, ui.c.dim);
-        } else {
-            let (label, act) = if st.claude.linked() { (tr("Refresh AI limits"), Act::RefreshAi) } else { (tr("Refresh Antigravity"), Act::RefreshAntigravity) };
-            ui.icon_button(refresh, g::REFRESH, label, act).tip = Some(label.into());
-        }
-    }
+    let refresh = head.cut_right(34.0).offset(0.0, -4.0);
+    ui.icon_button(refresh, g::REFRESH, tr("Refresh AI limits"), Act::RefreshAi).tip = Some(tr("Refresh AI limits").into());
     head.h = 24.0;
     let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
     ui.text(tr("AI limits"), head.cut_left(w), 15.0, 600, ui.c.text);
@@ -186,6 +180,35 @@ pub fn panel(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn source_info(st: &State, p: &Plan) -> (&'static str, bool, bool) {
+    if let Some(source) = st.readings.source(p) {
+        let name = match source {
+            Source::T3 => "T3 Code",
+            Source::Codex => tr("Local session"),
+            Source::Custom(s) if s.starts_with("https://") => "HTTPS",
+            Source::Custom(_) => tr("Local file"),
+        };
+        let reading = st.readings.get(source).unwrap();
+        return (name, reading.busy(), reading.failed);
+    }
+    match p.id.as_str() {
+        "claude" if matches!(st.claude, Claude::Cached(_)) => ("/usage", false, false),
+        "claude" => (tr("Status line"), false, false),
+        "antigravity" => ("agy CLI", st.antigravity.busy, st.antigravity.error.is_some()),
+        _ => (tr("Local session"), false, false),
+    }
+}
+
+pub fn age(seen: i64, now: i64) -> String {
+    if seen <= 0 {
+        tr("No timestamp").into()
+    } else if now - seen < 60 {
+        tr("Just updated").into()
+    } else {
+        tr("Updated {} ago").replace("{}", &span(now - seen))
+    }
+}
+
 pub fn body(ui: &mut Ui) {
     let st = ui.st;
     let now = utc(st);
@@ -203,11 +226,19 @@ pub fn body(ui: &mut Ui) {
         head.h -= 6.0;
         logo(ui, head.cut_left(head.h), p);
         head.cut_left(9.0);
-        if p.seen > 0 && (now - p.seen > 1800 || p.id == "antigravity" && st.antigravity.error.is_some()) {
-            let old = tr("Updated {} ago").replace("{}", &span(now - p.seen));
-            let width = (ui.p.measure(&old, 11.5, 400) + 7.0).min(head.w * 0.55);
-            ui.right(&old, head.cut_right(width), 11.5, 400, ui.c.dim);
+        let (source, busy, failed) = source_info(st, p);
+        let refresh = head.cut_right(32.0).center(30.0, 30.0);
+        if busy {
+            ui.p.icon(g::CLOCK, refresh, 14.0, ui.c.dim);
+        } else {
+            let label = format!("{} {}", tr("Refresh"), p.name);
+            let button = ui.icon_button(refresh, g::REFRESH, &label, Act::RefreshPlan(p.id.clone()));
+            button.tip = Some(label);
         }
+        let updated = age(p.seen, now);
+        let status = if failed { format!("{source} · {} · {updated}", tr("Read failed")) } else { format!("{source} · {updated}") };
+        let line = q.cut_top(LINE).offset(0.0, -3.0);
+        ui.text(&status, line, 11.5, 400, if failed { ui.c.warn } else { ui.c.dim });
         let w = ui.p.measure(&p.name, 14.0, 600) + 7.0;
         ui.text(&p.name, head.cut_left(w), 14.0, 600, ui.c.text);
         if p.name != p.maker && head.w > 24.0 {
@@ -235,7 +266,7 @@ fn reset_time(w: &Window, now: i64, full: bool) -> String {
         _ if w.resets_at == 0 => String::new(),
         1.. if full => format!("{} {}", tr("resets in"), span(left)),
         1.. => format!("↻ {}", span(left)),
-        _ => tr("just reset").into(),
+        _ => tr("Estimated").into(),
     }
 }
 
@@ -244,7 +275,7 @@ fn draw_window(ui: &Ui, mut r: Rect, window: &Window, now: i64) {
     let w = window.current(now);
     let v = (w.used / 100.0).clamp(0.0, 1.0);
     let shown = cfg.shown(v);
-    let value = percent(shown);
+    let value = super::bar::quota_number(cfg, &w, now);
     let label = window_name(&w);
     let when = reset_time(&w, now, cfg.layout == LimitLayout::Bars);
     let colour = load_color(&c, v);

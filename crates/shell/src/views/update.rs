@@ -7,12 +7,50 @@ use smooth_core::i18n::tr;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::{rect, Rect};
 
-const W: f32 = 440.0;
+const W: f32 = 464.0;
 const PAD: f32 = 22.0;
 const HEAD: f32 = 46.0;
 const FOOT: f32 = 38.0;
 /// The notes scroll when there are more than fit in here.
 const NOTES: f32 = 280.0;
+
+pub(super) fn package_size(r: &Release) -> String {
+    let size = format!("{:.1} MB", r.size as f64 / 1_000_000.0);
+    let size = if smooth_core::i18n::decimal_comma() { size.replace('.', ",") } else { size };
+    if cfg!(feature = "msi") {
+        format!("MSI x64 · {size}")
+    } else {
+        size
+    }
+}
+
+pub(super) fn paused(st: &State) -> Option<&'static str> {
+    if !st.update.installable {
+        Some(tr("Open the installed copy of Smooth Pro to update"))
+    } else if st.low_power() {
+        Some(tr("Connect to power to resume updates"))
+    } else if st.cfg.context.presentation {
+        Some(tr("Updates are paused during presentations"))
+    } else {
+        None
+    }
+}
+
+fn hint(st: &State) -> Option<&'static str> {
+    let u = &st.update;
+    if !cfg!(feature = "msi") || u.newer().is_none() {
+        return None;
+    }
+    Some(if let Some(reason) = paused(st) {
+        reason
+    } else if matches!(u.stage, Stage::Fetching { install: true, .. }) {
+        tr("Close this panel to install later")
+    } else if matches!(u.stage, Stage::Fetching { .. }) {
+        tr("You can install this update after the download")
+    } else {
+        tr("Smooth Pro will reopen after installation")
+    })
+}
 
 /// Each note with its place in a column of this width, and the height of them all.
 fn places<'a>(sh: &Shared, r: &'a Release, w: f32) -> (Vec<(&'a Note, Rect)>, f32) {
@@ -42,7 +80,8 @@ fn trouble(st: &State, sh: &Shared) -> f32 {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     let notes = st.update.release.as_ref().map_or(0.0, |r| places(sh, r, W - 2.0 * PAD).1);
     let notes = if notes > 0.0 { notes.min(NOTES) + 16.0 } else { 0.0 };
-    (W, (PAD + HEAD + notes + trouble(st, sh) + 18.0 + FOOT + PAD - 4.0).min(ctx.h - 24.0))
+    let hint = if hint(st).is_some() { 32.0 } else { 0.0 };
+    (W, (PAD + HEAD + notes + trouble(st, sh) + hint + 18.0 + FOOT + PAD - 4.0).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -57,17 +96,22 @@ pub fn draw(ui: &mut Ui) {
     head.cut_left(14.0);
     let own = Version::own();
     let newer = u.newer().is_some();
-    let shown = u.release.as_ref().map_or(own, |r| r.version);
+    let shown = u.newer().map_or(own, |r| r.version);
     ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
-    let sub = match (&u.stage, newer) {
-        (_, true) => tr("You have {}").replace("{}", &own.to_string()),
-        (Stage::Looking, _) => tr("Looking for a new version…").into(),
+    let sub = match (&u.stage, u.newer()) {
+        (Stage::Looking { .. }, _) => tr("Looking for a new version…").into(),
+        (_, Some(r)) => format!("{} · {}", tr("You have {}").replace("{}", &own.to_string()), package_size(r)),
+        (Stage::Failed(_), _) => tr("Updates").into(),
         _ => tr("This is the newest version").into(),
     };
     ui.text(&sub, rect(head.x, head.y + 26.0, head.w, 18.0), 12.5, 400, c.dim);
 
     let mut foot = a.cut_bottom(FOOT);
     a.cut_bottom(18.0);
+    if let Some(hint) = hint(st) {
+        let r = a.cut_bottom(32.0);
+        ui.text(hint, rect(r.x, r.bottom() - 18.0, r.w, 18.0), 12.5, 400, c.dim);
+    }
     if let Stage::Failed(e) = &u.stage {
         let r = a.cut_bottom(trouble(st, ui.p.shared()));
         ui.para(e, rect(r.x, r.y + 16.0, r.w, r.h - 16.0), 12.5, c.bad);
@@ -88,8 +132,9 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     let part = match u.stage {
-        Stage::Fetching(v) => Some((v, tr("Fetching the new version"))),
-        Stage::Ready => Some((1.0, tr("Starting it"))),
+        Stage::Looking { .. } => Some((0.0, tr("Looking for a new version…").to_string())),
+        Stage::Fetching { progress, .. } => Some((progress, format!("{} · {:.0}%", tr("Fetching the new version"), progress * 100.0))),
+        Stage::Ready => Some((1.0, tr("Starting it").to_string())),
         _ => None,
     };
     if let Some((v, label)) = part {
@@ -99,10 +144,10 @@ pub fn draw(ui: &mut Ui) {
         for (x, w, back, ink) in [(done, r.w - done, c.track, c.text), (0.0, done, c.accent, c.on_accent)] {
             ui.p.clip(rect(r.x + x, r.y, w, r.h));
             ui.p.fill(r, 14.0, back);
-            ui.center(label, r, 13.0, 600, ink);
+            ui.center(&label, r, 13.0, 600, ink);
             ui.p.unclip();
         }
-        ui.spot(r, label, 14.0, Act::None).glow = None;
+        ui.spot(r, &label, 14.0, Act::None).glow = None;
         return;
     }
     let mut last = |label: &str, kind, act| {
@@ -110,9 +155,18 @@ pub fn draw(ui: &mut Ui) {
         ui.button(foot.cut_right(w), None, label, kind, act);
         foot.cut_right(6.0);
     };
-    if newer {
-        last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Update now") }, Kind::Primary, Act::Update);
-        last(tr("Later"), Kind::Quiet, Act::Close);
+    if newer && paused(st).is_none() {
+        let label = if u.cached {
+            tr("Install now")
+        } else if matches!(u.stage, Stage::Failed(_)) {
+            tr("Try again")
+        } else {
+            tr("Update now")
+        };
+        last(label, Kind::Primary, Act::Update);
+        last(tr("Not now"), Kind::Quiet, Act::Close);
+    } else if !newer && matches!(u.stage, Stage::Failed(_)) {
+        last(tr("Look again"), Kind::Primary, Act::LookForUpdate);
     } else {
         last(tr("Close"), Kind::Normal, Act::Close);
     }

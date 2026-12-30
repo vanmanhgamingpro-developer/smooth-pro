@@ -5,12 +5,14 @@ use crate::ui::*;
 use smooth_core::config::Island;
 use smooth_core::date::{span, Date};
 use smooth_core::i18n::{capital, tr, weekday, weekday_short};
+use smooth_core::sampling::Ranking;
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
+const BACK_H: f32 = 36.0;
 const TRANSPORT: f32 = 44.0;
 const RESOURCE_CARD_H: f32 = 60.0;
 const RESOURCE_CARD_GAP: f32 = 6.0;
@@ -24,7 +26,8 @@ fn preview_grid(st: &State, ctx: Ctx, n: usize) -> (usize, f32, f32) {
 }
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
-    match w {
+    let detail = matches!(w, What::ResourceDetail(_));
+    let (width, height) = match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
@@ -32,15 +35,17 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (cols as f32 * width + 20.0, (n.div_ceil(cols) as f32 * height + 20.0 + keys).min(max))
         }
-        What::Widget(i) => match i {
-            Island::Memory if st.cfg.bar.resource_cluster => {
-                let rows = resource_cards(st).len().max(1).div_ceil(2);
+        What::Widget(i) | What::ResourceDetail(i) => match i {
+            Island::Memory if !detail && st.cfg.bar.resource_cluster => {
+                let rows = resource_cards(st, ctx.monitor).len().max(1).div_ceil(2);
                 let gaps = rows.saturating_sub(1) as f32 * RESOURCE_CARD_GAP;
                 (500.0, PAD * 2.0 + 34.0 + rows as f32 * RESOURCE_CARD_H + gaps + 54.0)
             }
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu if st.stats.gpus.is_empty() => (374.0, 220.0),
+            Island::Gpu => (374.0, (PAD * 2.0 + 30.0 + 92.0 + 56.0 + 44.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Disk => (360.0, (PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0).min(max)),
             Island::Ai => (414.0, (PAD * 2.0 + super::ai::height(st)).min(max).min(620.0)),
             Island::Media => (420.0, 152.0),
             Island::Timer => (410.0, 94.0),
@@ -55,13 +60,18 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    };
+    if detail {
+        (width, (height + BACK_H).min(max))
+    } else {
+        (width, height)
     }
 }
 
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
-    let w = ui.p.measure(right, 12.5, 400) + 4.0;
+    let w = (ui.p.measure(right, 12.5, 400) + 4.0).min(h.w * 0.65);
     ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
     ui.text(s, h, 15.0, 600, ui.c.text);
 }
@@ -69,6 +79,7 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
 pub fn draw(ui: &mut Ui, w: &What) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
+    let detail = matches!(w, What::ResourceDetail(_));
     let i = match w {
         What::Weather => return weather(ui, a),
         What::Windows(id) => return app_windows(ui, id),
@@ -78,17 +89,28 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             return;
         }
+        What::ResourceDetail(i) => {
+            let mut back = a.cut_top(BACK_H);
+            let name = tr("Resources");
+            let width = ui.p.measure(name, 12.5, 500) + 40.0;
+            let r = back.cut_left(width).offset(-6.0, -5.0);
+            ui.spot(r, tr("Back"), 12.0, Act::Open(What::Widget(Island::Memory))).detail = name.to_owned();
+            let mut label = r;
+            ui.p.icon(g::BACK, label.cut_left(30.0), 13.0, c.dim);
+            ui.text(name, label, 12.5, 500, c.dim);
+            *i
+        }
         What::Widget(i) => *i,
         _ => return,
     };
     match i {
-        Island::Memory if st.cfg.bar.resource_cluster => resource_panel(ui, a),
+        Island::Memory if !detail && st.cfg.bar.resource_cluster => resource_panel(ui, a),
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
-            big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
+            big(ui, &mut a, v, tr("in use"), &st.ram);
+            top(ui, a, Ranking::Memory);
         }
         Island::Cpu => {
             title(ui, &mut a, tr("Processor"), "");
@@ -102,10 +124,42 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            top(ui, a, Ranking::Cpu);
+        }
+        Island::Gpu => {
+            let Some(card) = st.stats.gpus.first() else {
+                return ui.empty(a, g::GPU, tr("Graphics card"), tr("No data"));
+            };
+            let heat = card.celsius.map(|t| degrees(st, t)).unwrap_or_default();
+            title(ui, &mut a, &card.name, &heat);
+            big(ui, &mut a, card.load, tr("GPU load"), st.gpu.of(card.id));
+            let mut r = a.cut_top(56.0);
+            ui.card(r);
+            r = r.inset(14.0, 9.0);
+            let mut row = r.cut_top(22.0);
+            let value = format!("{} / {}", bytes(card.used), bytes(card.total));
+            let width = ui.p.measure(&value, 12.5, 600) + 4.0;
+            ui.right(&value, row.cut_right(width), 12.5, 600, c.text);
+            ui.text(tr("Graphics memory"), row, 12.5, 500, c.dim);
+            let track = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+            ui.p.fill(track, 2.5, c.track);
+            let used = (card.used as f32 / card.total.max(1) as f32).min(1.0);
+            if used > 0.0 {
+                ui.p.fill(rect(track.x, track.y, track.w * used, track.h), 2.5, load_color(&c, used));
+            }
+            a.cut_top(10.0);
+            top(ui, a, Ranking::Gpu);
         }
         Island::Network => {
-            title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
+            let adapter = &st.cfg.bar.widgets.adapter;
+            let name = if !adapter.is_empty() {
+                adapter
+            } else if st.net.name.is_empty() {
+                tr("Not connected")
+            } else {
+                &st.net.name
+            };
+            title(ui, &mut a, tr("Network"), name);
             let r = a.cut_top(138.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -118,7 +172,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
             ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+            let (down, up) = st.network_rate();
+            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), down, c.accent), (tr("Upload"), up, c.good)]) {
                 ui.card(r);
                 ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
@@ -128,22 +183,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Disk => {
             title(ui, &mut a, tr("Disks"), "");
             a.cut_top(4.0);
-            for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
-                ui.card(r);
-                let mut q = r.inset(14.0, 11.0);
-                let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} {} · {} {}", percent(d.busy), tr("active"), bytes(d.free), tr("free")), t.cut_right(180.0), 12.0, 400, c.dim);
-                ui.text(&name, t, 13.0, 600, c.text);
-                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
-                let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
-                ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+            let foot = a.cut_bottom(34.0);
+            a.cut_bottom(6.0);
+            if st.stats.disks.is_empty() {
+                ui.center(tr("Waiting for data"), a, 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((a, st.stats.disks.len() as f32 * 72.0));
             }
-            a.cut_top(6.0);
-            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+            ui.button(foot, None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => super::ai::panel(ui, a),
         Island::Github => github(ui, a),
@@ -153,7 +200,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let foot = a.cut_bottom(36.0);
             a.cut_bottom(10.0);
             ui.center(tr("Nothing playing"), a, 13.0, 400, c.dim);
-            ui.button(foot, Some(g::PLAY), tr("Open Spotify"), Kind::Normal, Act::Url("spotify:".into()));
+            let slots = foot.columns(2, 6.0);
+            ui.button(slots[0], Some(g::PLAY), tr("Open Spotify"), Kind::Normal, Act::Url("spotify:".into()));
+            ui.button(slots[1], Some(g::CAST), tr("Preferred player"), Kind::Normal, Act::Open(What::Menu(Menu::MediaSources)));
         }
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -186,7 +235,7 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
     let c = ui.c;
     title(ui, &mut a, tr("Resources"), tr("Live"));
     a.cut_top(8.0);
-    let cards = resource_cards(st);
+    let cards = resource_cards(st, ui.ctx.monitor);
     if cards.is_empty() {
         ui.center(tr("No resources selected"), a.cut_top(66.0), 13.0, 400, c.dim);
         return;
@@ -200,7 +249,14 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
         let r = rect(cells[column].x, grid.y + row as f32 * (RESOURCE_CARD_H + RESOURCE_CARD_GAP), cells[column].w, RESOURCE_CARD_H);
         ui.p.fill(r, 14.0, c.card);
         ui.p.icon(card.glyph, rect(r.x + 12.0, r.y + 10.0, 24.0, 20.0), 14.0, c.accent);
-        ui.text(&card.label, rect(r.x + 44.0, r.y + 7.0, r.w - 56.0, 18.0), 12.0, 600, c.dim);
+        ui.text(&card.label, rect(r.x + 44.0, r.y + 7.0, r.w - 76.0, 18.0), 12.0, 600, c.dim);
+        ui.p.icon(g::RIGHT, rect(r.right() - 25.0, r.y + 8.0, 14.0, 18.0), 10.0, c.dim);
+        let spot = ui.spot(r, &card.label, 14.0, Act::Open(What::ResourceDetail(card.tile)));
+        spot.detail = match &card.value {
+            ResourceCardValue::Text(s) => s.clone(),
+            ResourceCardValue::Network { down, up } => format!("{} {down}, {} {up}", tr("Download"), tr("Upload")),
+            ResourceCardValue::Ai => ai_detail(st),
+        };
         match card.value {
             ResourceCardValue::Ai => resource_limits(ui, r),
             ResourceCardValue::Text(value) => {
@@ -225,8 +281,15 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
     ui.button(a.cut_top(34.0), Some(g::SPEED), tr("Task Manager"), Kind::Normal, Act::Open(What::Tasks));
 }
 
-pub fn tasks_size(ctx: Ctx) -> (f32, f32) {
-    (1120.0_f32.min(ctx.w - 36.0), 720.0_f32.min(ctx.h - 56.0))
+pub fn tasks_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let max_w = (ctx.w - 24.0).max(520.0);
+    let max_h = (ctx.h - 56.0).max(380.0);
+    if st.tasks_maximized {
+        let bar_h = if st.cfg.bar.hide == smooth_core::config::Hide::Never { crate::layout::strip(st, ctx) + 12.0 } else { 20.0 };
+        return ((ctx.w - 16.0).max(520.0), (ctx.h - bar_h - 12.0).max(380.0));
+    }
+    let (w, h) = st.tasks_size.unwrap_or((1120.0, 720.0));
+    (w.clamp(560.0_f32.min(max_w), max_w), h.clamp(400.0_f32.min(max_h), max_h))
 }
 
 fn filtered_tasks(st: &State) -> (Vec<&smooth_platform::stats::Process>, Vec<&smooth_platform::stats::Process>) {
@@ -293,6 +356,11 @@ pub fn tasks_draw(ui: &mut Ui) {
     titlebar.cut_left(8.0);
     ui.text(tr("Task Manager"), titlebar.cut_left(150.0), 13.5, 600, c.text);
     ui.icon_button(titlebar.cut_right(32.0).center(30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
+    titlebar.cut_right(2.0);
+    let max_icon = if st.tasks_maximized { g::RESTORE } else { g::MAXIMIZE };
+    ui.icon_button(titlebar.cut_right(32.0).center(30.0, 30.0), max_icon, "", Act::TasksMaximize);
+    titlebar.cut_right(2.0);
+    ui.icon_button(titlebar.cut_right(32.0).center(30.0, 30.0), g::MINIMIZE, "", Act::TasksMinimize);
     titlebar.cut_right(6.0);
     let search_w = (titlebar.w * 0.65).clamp(180.0, 340.0);
     let mut search_rect = titlebar.center(search_w, 32.0);
@@ -432,47 +500,67 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
     let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
     let (down, up) = st.network_rate();
 
-    let mut items: Vec<(u8, String, String, Option<f32>)> = vec![
-        (0, "CPU".into(), percent(st.stats.cpu), Some(st.stats.cpu)),
-        (1, tr("Memory").into(), format!("{} / {} ({})", bytes(st.stats.mem_used), bytes(st.stats.mem_total), percent(ram)), Some(ram)),
+    let mut items: Vec<(u8, String, String, String, Option<f32>)> = vec![
+        (0, "CPU".into(), percent(st.stats.cpu), st.sys_info.cpu_name.clone(), Some(st.stats.cpu)),
+        (1, tr("Memory").into(), percent(ram), format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)), Some(ram)),
     ];
     for (i, d) in st.stats.disks.iter().enumerate() {
-        items.push((2 + i as u8, format!("{} {i} ({}:)", tr("Disk"), d.letter), format!("{} · {}", d.label, percent(d.busy)), Some(d.busy)));
+        items.push((2 + i as u8, format!("{} {i} ({}:)", tr("Disk"), d.letter), percent(d.busy), d.label.clone(), Some(d.busy)));
     }
     let net_idx = 2 + st.stats.disks.len() as u8;
-    let net_title = if st.net.name.is_empty() { tr("Network") } else { &st.net.name };
-    let net_frac = (((down + up) as f32) / (125.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0);
-    items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), Some(net_frac)));
-    let npu_base = net_idx + 1;
+    let net_count = st.stats.nets.len().max(1) as u8;
+    if st.stats.nets.is_empty() {
+        let net_title = if st.net.name.is_empty() { tr("Network") } else { &st.net.name };
+        let net_frac = (((down + up) as f32) / (125.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0);
+        items.push((net_idx, net_title.into(), format!("↓{} ↑{}", speed(down), speed(up)), String::new(), Some(net_frac)));
+    } else {
+        for (ni, n) in st.stats.nets.iter().enumerate() {
+            let link_cap = (n.link_speed_bps as f32 / 8.0).max(100.0 * 1024.0 / 8.0);
+            let net_frac = (((n.down + n.up) as f32) / link_cap).clamp(0.0, 1.0);
+            let raw = if n.alias.is_empty() { n.conn_type.as_str() } else { n.alias.as_str() };
+            let sub = raw.replace("VMware Network Adapter ", "VMware ");
+            items.push((net_idx + ni as u8, n.conn_type.clone(), format!("↑{} ↓{}", speed(n.up), speed(n.down)), sub, Some(net_frac)));
+        }
+    }
+    let npu_base = net_idx + net_count;
     for (ni, npu) in st.sys_info.npus.iter().enumerate() {
-        items.push((npu_base + ni as u8, format!("NPU {ni}"), format!("{} · 0%", npu.name), Some(0.0)));
+        items.push((npu_base + ni as u8, format!("NPU {ni}"), "0%".into(), npu.name.clone(), Some(0.0)));
     }
     let gpu_base = npu_base + st.sys_info.npus.len() as u8;
     for (gi, gpu) in st.sys_info.gpus.iter().enumerate() {
-        let live = st.stats.gpus.iter().find(|g| g.name == gpu.name);
+        let live = st.stats.gpu_live.iter().find(|g| g.name == gpu.name);
         let util = live.map_or(0.0, |g| g.util);
-        let sub = match live.and_then(|g| g.temp_c) {
-            Some(t) => format!("{} · {} ({t} °C)", gpu.name, percent(util)),
-            None => format!("{} · {}", gpu.name, percent(util)),
+        let stat = match live.and_then(|g| g.temp_c) {
+            Some(t) => format!("{} ({t} °C)", percent(util)),
+            None => percent(util),
         };
-        items.push((gpu_base + gi as u8, format!("GPU {gi}"), sub, Some(util)));
+        items.push((gpu_base + gi as u8, format!("GPU {gi}"), stat, gpu.name.clone(), Some(util)));
     }
     let max_idx = gpu_base + st.sys_info.gpus.len() as u8;
 
     let active_perf = if st.tasks_perf < max_idx { st.tasks_perf } else { 0 };
-    for (idx, label, sub, frac) in &items {
-        let card = left.cut_top(50.0).inset(0.0, 2.0);
-        if card.h < 30.0 {
+    let card_h = (left.h / items.len().max(1) as f32).clamp(36.0, 50.0);
+    for (idx, label, stat, sub, frac) in &items {
+        let card = left.cut_top(card_h).inset(0.0, 1.5);
+        if card.h < 28.0 {
             break;
         }
         let active = active_perf == *idx;
         ui.p.fill(card, 8.0, if active { c.text.alpha(0.11) } else { c.card });
         if active {
-            ui.p.fill(rect(card.x, card.y + 8.0, 3.0, card.h - 16.0), 1.5, c.accent);
+            ui.p.fill(rect(card.x, card.y + 7.0, 3.0, card.h - 14.0), 1.5, c.accent);
         }
         ui.spot(card, label, 8.0, Act::TasksPerf(*idx));
-        ui.text(label, rect(card.x + 12.0, card.y + 6.0, card.w - 20.0, 18.0), 12.5, 600, c.text);
-        ui.text(sub, rect(card.x + 12.0, card.y + 24.0, card.w - 20.0, 16.0), 11.0, 500, frac.map_or(c.dim, |f| load_color(&c, f)));
+        let top_y = card.y + if card_h < 44.0 { 3.0 } else { 6.0 };
+        let sub_y = card.y + if card_h < 44.0 { 19.0 } else { 24.0 };
+        let stat_w = (ui.p.measure(stat, 11.0, 600) + 4.0).min(card.w * 0.62);
+        let label_w = (card.w - 22.0 - stat_w).max(40.0);
+        let stat_col = frac.map_or(c.dim, |f| load_color(&c, f));
+        ui.text(label, rect(card.x + 12.0, top_y, label_w, 17.0), 12.0, 600, c.text);
+        ui.right(stat, rect(card.x + 12.0 + label_w, top_y, stat_w, 17.0), 11.0, 600, stat_col);
+        if !sub.is_empty() {
+            ui.text(sub, rect(card.x + 12.0, sub_y, card.w - 20.0, 15.0), 10.5, 500, stat_col);
+        }
     }
 
     // Right chart + full Windows 11 detail stats pane
@@ -584,44 +672,80 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
             perf_stat(ui, r2[3], tr("Page file"), if d.letter == 'C' { tr("Yes") } else { tr("No") });
             perf_stat(ui, r2[4], tr("Type"), if sub.to_ascii_lowercase().contains("nvme") || sub.to_ascii_lowercase().contains("ssd") { "SSD (NVMe)" } else { "SSD" });
         }
-    } else if active_perf == net_idx {
-        let net_sub = if !st.sys_info.net_desc.is_empty() {
-            st.sys_info.net_desc.as_str()
-        } else if st.net.name.is_empty() {
-            tr("Not connected")
-        } else {
-            &st.net.name
-        };
-        title(ui, &mut inner, tr("Network"), net_sub);
-        ui.text(tr("Throughput"), inner.cut_top(18.0), 11.5, 400, c.dim);
-        let chart_h = (inner.h - 130.0).max(160.0);
-        let chart = inner.cut_top(chart_h);
-        ui.p.fill(chart, 8.0, c.text.alpha(0.04));
-        let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
-        for (k, col) in [(0, c.accent), (1, c.good)] {
-            let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
+    } else if active_perf < npu_base {
+        let ni = (active_perf - net_idx) as usize;
+        if let Some(n) = st.stats.nets.get(ni) {
+            title(ui, &mut inner, &n.conn_type, if n.desc.is_empty() { &n.alias } else { &n.desc });
+            ui.text(tr("Throughput"), inner.cut_top(18.0), 11.5, 400, c.dim);
+            let chart_h = (inner.h - 130.0).max(160.0);
+            let chart = inner.cut_top(chart_h);
+            ui.p.fill(chart, 8.0, c.text.alpha(0.04));
+            let hist_ref = st.net_hist.get(ni);
+            let peak = hist_ref.into_iter().flatten().flat_map(|t| [t.0, t.1]).fold(12.5 * 1024.0, f32::max);
+            for (k, col) in [(0, c.accent), (1, c.good)] {
+                let mut h: Vec<f32> = hist_ref.into_iter().flatten().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
+                while h.len() < 60 {
+                    h.insert(0, 0.0);
+                }
+                ui.p.chart(chart.inset(6.0, 8.0), &h, 2.0, col, k == 0);
             }
-            ui.p.chart(chart.inset(6.0, 8.0), &h, 2.0, col, k == 0);
-        }
-        inner.cut_top(12.0);
-        let r1 = inner.cut_top(42.0).columns(3, 10.0);
-        perf_stat(ui, r1[0], tr("Send"), &speed(up));
-        perf_stat(ui, r1[1], tr("Receive"), &speed(down));
-        perf_stat(ui, r1[2], tr("Adapter name"), if st.net.name.is_empty() { "Ethernet" } else { &st.net.name });
-        inner.cut_top(8.0);
-        let r2 = inner.cut_top(42.0).columns(3, 10.0);
-        let link_str = if st.sys_info.link_speed_bps >= 1_000_000_000 {
-            format!("{:.1} Gbps", st.sys_info.link_speed_bps as f64 / 1_000_000_000.0)
-        } else if st.sys_info.link_speed_bps >= 1_000_000 {
-            format!("{} Mbps", st.sys_info.link_speed_bps / 1_000_000)
+            inner.cut_top(12.0);
+            let r1 = inner.cut_top(42.0).columns(3, 10.0);
+            perf_stat(ui, r1[0], tr("Send"), &speed(n.up));
+            perf_stat(ui, r1[1], tr("Receive"), &speed(n.down));
+            perf_stat(ui, r1[2], tr("Adapter name"), if n.alias.is_empty() { &n.conn_type } else { &n.alias });
+            inner.cut_top(8.0);
+            let r2 = inner.cut_top(42.0).columns(4, 10.0);
+            let link_str = if n.link_speed_bps >= 1_000_000_000 {
+                format!("{:.1} Gbps", n.link_speed_bps as f64 / 1_000_000_000.0)
+            } else if n.link_speed_bps >= 1_000_000 {
+                format!("{} Mbps", n.link_speed_bps / 1_000_000)
+            } else {
+                "—".into()
+            };
+            perf_stat(ui, r2[0], tr("Connection type"), &n.conn_type);
+            perf_stat(ui, r2[1], tr("IPv4 address"), if n.ipv4.is_empty() { "—" } else { &n.ipv4 });
+            perf_stat(ui, r2[2], tr("IPv6 address"), if n.ipv6.is_empty() { "—" } else { &n.ipv6 });
+            perf_stat(ui, r2[3], tr("Link speed"), &link_str);
         } else {
-            "—".into()
-        };
-        perf_stat(ui, r2[0], tr("Connection type"), &st.sys_info.net_conn_type);
-        perf_stat(ui, r2[1], tr("IPv4 address"), if st.sys_info.ipv4.is_empty() { "—" } else { &st.sys_info.ipv4 });
-        perf_stat(ui, r2[2], tr("Link speed"), &link_str);
+            let net_sub = if !st.sys_info.net_desc.is_empty() {
+                st.sys_info.net_desc.as_str()
+            } else if st.net.name.is_empty() {
+                tr("Not connected")
+            } else {
+                &st.net.name
+            };
+            title(ui, &mut inner, tr("Network"), net_sub);
+            ui.text(tr("Throughput"), inner.cut_top(18.0), 11.5, 400, c.dim);
+            let chart_h = (inner.h - 130.0).max(160.0);
+            let chart = inner.cut_top(chart_h);
+            ui.p.fill(chart, 8.0, c.text.alpha(0.04));
+            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+            for (k, col) in [(0, c.accent), (1, c.good)] {
+                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
+                while h.len() < 60 {
+                    h.insert(0, 0.0);
+                }
+                ui.p.chart(chart.inset(6.0, 8.0), &h, 2.0, col, k == 0);
+            }
+            inner.cut_top(12.0);
+            let r1 = inner.cut_top(42.0).columns(3, 10.0);
+            perf_stat(ui, r1[0], tr("Send"), &speed(up));
+            perf_stat(ui, r1[1], tr("Receive"), &speed(down));
+            perf_stat(ui, r1[2], tr("Adapter name"), if st.net.name.is_empty() { "Ethernet" } else { &st.net.name });
+            inner.cut_top(8.0);
+            let r2 = inner.cut_top(42.0).columns(3, 10.0);
+            let link_str = if st.sys_info.link_speed_bps >= 1_000_000_000 {
+                format!("{:.1} Gbps", st.sys_info.link_speed_bps as f64 / 1_000_000_000.0)
+            } else if st.sys_info.link_speed_bps >= 1_000_000 {
+                format!("{} Mbps", st.sys_info.link_speed_bps / 1_000_000)
+            } else {
+                "—".into()
+            };
+            perf_stat(ui, r2[0], tr("Connection type"), &st.sys_info.net_conn_type);
+            perf_stat(ui, r2[1], tr("IPv4 address"), if st.sys_info.ipv4.is_empty() { "—" } else { &st.sys_info.ipv4 });
+            perf_stat(ui, r2[2], tr("Link speed"), &link_str);
+        }
     } else if active_perf < gpu_base {
         let ni = (active_perf - npu_base) as usize;
         if let Some(npu) = st.sys_info.npus.get(ni) {
@@ -642,7 +766,7 @@ fn tasks_perf_draw(ui: &mut Ui, mut a: Rect) {
         let gi = (active_perf - gpu_base) as usize;
         if let Some(gpu) = st.sys_info.gpus.get(gi) {
             title(ui, &mut inner, &format!("GPU {gi}"), &gpu.name);
-            let live = st.stats.gpus.iter().find(|g| g.name == gpu.name);
+            let live = st.stats.gpu_live.iter().find(|g| g.name == gpu.name);
             let util = live.map_or(0.0, |g| g.util);
             let eng_3d = live.map_or(0.0, |g| g.eng_3d);
             let eng_copy = live.map_or(0.0, |g| g.eng_copy);
@@ -1128,8 +1252,7 @@ pub fn tasks_body(ui: &mut Ui) {
 fn resource_limits(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut content = r.inset(12.0, 7.0);
-    let mut head = content.cut_top(19.0);
-    ui.p.icon(g::RIGHT, head.cut_right(12.0), 10.0, c.dim);
+    content.cut_top(19.0);
     let plans: Vec<_> = on_bar(st).take(3).collect();
     if plans.is_empty() {
         ui.text(tr("Open panel"), content, 12.5, 400, c.dim);
@@ -1141,15 +1264,13 @@ fn resource_limits(ui: &mut Ui, r: Rect) {
             if plans.len() == 1 {
                 ui.text(&p.name, cell.cut_left(cell.w - 52.0), 12.5, 500, c.text);
             }
-            ui.text(&percent(st.cfg.ai.shown(used)), cell, 12.5, 600, if used > 0.8 { load_color(&c, used) } else { c.text });
+            ui.text(&super::bar::quota_number(&st.cfg.ai, w, super::bar::utc(st)), cell, 12.5, 600, if used > 0.8 { load_color(&c, used) } else { c.text });
         }
     }
-    let spot = ui.spot(r, tr("AI limits"), 14.0, Act::Open(What::Widget(Island::Ai)));
-    spot.detail = ai_detail(st);
-    spot.tip = (!spot.detail.is_empty()).then(|| spot.detail.clone());
 }
 
 struct ResourceCard {
+    tile: Island,
     label: String,
     value: ResourceCardValue,
     glyph: char,
@@ -1162,31 +1283,35 @@ enum ResourceCardValue {
     Ai,
 }
 
-fn resource_cards(st: &State) -> Vec<ResourceCard> {
+fn resource_cards(st: &State, monitor: isize) -> Vec<ResourceCard> {
     let mut cards = Vec::new();
     let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
-    if st.cfg.bar.resource_shows(Island::Cpu) {
-        cards.push(ResourceCard { label: "CPU".into(), value: ResourceCardValue::Text(percent(st.stats.cpu)), glyph: g::CPU, fraction: Some(st.stats.cpu) });
+    if st.metric_on(monitor, Island::Cpu) {
+        cards.push(ResourceCard { tile: Island::Cpu, label: "CPU".into(), value: ResourceCardValue::Text(percent(st.stats.cpu)), glyph: g::CPU, fraction: Some(st.stats.cpu) });
     }
-    if st.cfg.bar.resource_shows(Island::Memory) {
-        cards.push(ResourceCard { label: "RAM".into(), value: ResourceCardValue::Text(percent(ram)), glyph: g::MEMORY, fraction: Some(ram) });
+    if st.metric_on(monitor, Island::Memory) {
+        cards.push(ResourceCard { tile: Island::Memory, label: "RAM".into(), value: ResourceCardValue::Text(percent(ram)), glyph: g::MEMORY, fraction: Some(ram) });
     }
-    if st.cfg.bar.resource_shows(Island::Disk) {
+    if st.metric_on(monitor, Island::Gpu) {
+        let (text, fraction) = gpu_value(st);
+        cards.push(ResourceCard { tile: Island::Gpu, label: "GPU".into(), value: ResourceCardValue::Text(text), glyph: g::GPU, fraction });
+    }
+    if st.metric_on(monitor, Island::Disk) {
         let disk = st.disk().map_or_else(|| "—".into(), |d| bytes(d.free));
         let used = st.disk().map_or(0.0, |d| 1.0 - d.free as f32 / d.total.max(1) as f32);
-        cards.push(ResourceCard { label: tr("Disk").into(), value: ResourceCardValue::Text(disk), glyph: g::DISK, fraction: Some(used) });
+        cards.push(ResourceCard { tile: Island::Disk, label: tr("Disk").into(), value: ResourceCardValue::Text(disk), glyph: g::DISK, fraction: Some(used) });
     }
-    if st.cfg.bar.resource_shows(Island::Network) {
+    if st.metric_on(monitor, Island::Network) {
         let (down, up) = st.network_rate();
-        cards.push(ResourceCard { label: tr("Network").into(), value: ResourceCardValue::Network { down: speed(down), up: speed(up) }, glyph: g::NETWORK, fraction: None });
+        cards.push(ResourceCard { tile: Island::Network, label: tr("Network").into(), value: ResourceCardValue::Network { down: speed(down), up: speed(up) }, glyph: g::NETWORK, fraction: None });
     }
-    if st.cluster_ai() {
-        cards.push(ResourceCard { label: tr("AI limits").into(), value: ResourceCardValue::Ai, glyph: g::BOLT, fraction: None });
+    if st.cluster_ai(monitor) {
+        cards.push(ResourceCard { tile: Island::Ai, label: tr("AI limits").into(), value: ResourceCardValue::Ai, glyph: g::BOLT, fraction: None });
     }
     cards
 }
 
-fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
+fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str, history: &std::collections::VecDeque<f32>) {
     let c = ui.c;
     let r = a.cut_top(80.0);
     a.cut_top(12.0);
@@ -1195,6 +1320,11 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     let ring = q.cut_left(56.0);
     ui.p.ring(ring.cx(), ring.cy(), 24.0, 6.0, v, load_color(&c, v), c.track);
     q.cut_left(16.0);
+    let plot = q.cut_right((q.w - 94.0).max(0.0)).inset(2.0, 17.0);
+    if history.len() >= 2 && plot.w > 24.0 {
+        let history: Vec<_> = history.iter().copied().collect();
+        ui.p.chart(plot, &history, 2.0, load_color(&c, v), true);
+    }
     ui.text(&percent(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), 26.0, 600, c.text);
     ui.text(what, rect(q.x, q.cy() + 7.0, q.w, 18.0), 12.5, 400, c.dim);
 }
@@ -1209,15 +1339,28 @@ fn share(v: f32) -> String {
         s
     }
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, order: Ranking) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    let label = match order {
+        Ranking::Memory => tr("Takes the most memory"),
+        Ranking::Cpu => tr("Works the hardest"),
+        Ranking::Gpu => tr("Highest GPU usage"),
+    };
+    ui.text(label, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    if st.top.is_empty() && order == Ranking::Gpu {
+        ui.center(tr("No active apps"), a, 13.0, 400, c.faint);
+    }
+    for p in st.top.iter().take(TOP.min((a.h / 38.0) as usize)) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        let value = match order {
+            Ranking::Memory => bytes(p.memory),
+            Ranking::Cpu => share(p.cpu),
+            Ranking::Gpu => share(p.gpu),
+        };
+        ui.right(&value, r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -1456,10 +1599,13 @@ pub(crate) fn more(st: &State, ctx: Ctx) -> Vec<(String, Act)> {
     for t in st.tasks_on(ctx.monitor).into_iter().skip(ctx.apps) {
         entries.push((st.app_name(&t.id), Act::App(t.id)));
     }
-    let order = &st.cfg.bar.order;
+    let pinned = st.tray_right(ctx.monitor);
+    let mut order = st.cfg.bar.arranged_on(pinned, st.display(ctx.monitor));
+    st.cfg.bar.sort_by_anchor(&mut order, st.alignment(ctx.monitor), pinned);
     for &i in order.iter().chain(Island::ALL.iter().filter(|i| !order.contains(i))) {
         if ctx.extra & (1 << i as u32) != 0 {
-            entries.push((super::settings::island_name(i).to_owned(), Act::Open(What::Widget(i))));
+            let panel = if i == Island::Bluetooth { What::Quick(Quick::Bluetooth) } else { What::Widget(i) };
+            entries.push((super::settings::row_tile(&st.cfg.bar, i).1.to_owned(), Act::Open(panel)));
         }
     }
     if !q.is_empty() {
@@ -1489,6 +1635,9 @@ fn overflow(ui: &mut Ui) {
                 let col = if st.alert(t) { ui.c.warn } else { ui.c.accent };
                 ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
             }
+        } else if let Act::Open(What::Quick(Quick::Bluetooth)) = act {
+            s.alt = Act::Open(What::Settings(Page::SystemTray));
+            ui.p.icon(g::BLUETOOTH, icon, 23.0, ui.c.accent);
         } else if let Act::Open(What::Widget(i)) = act {
             s.alt = crate::editor::Command::Widget(i).into();
             ui.p.icon(super::settings::tile(i).0, icon, 23.0, ui.c.accent);
@@ -1503,8 +1652,32 @@ pub fn body(ui: &mut Ui, w: &What) {
     }
     let st = ui.st;
     let mut a = ui.p.area();
-    if *w == What::Widget(Island::Ai) {
+    if matches!(w, What::Widget(Island::Ai) | What::ResourceDetail(Island::Ai)) {
         return super::ai::body(ui);
+    }
+    if matches!(w, What::Widget(Island::Disk) | What::ResourceDetail(Island::Disk)) {
+        let c = ui.c;
+        let selected = st.disk().map(|d| d.letter);
+        let mut drives: Vec<_> = st.stats.disks.iter().collect();
+        drives.sort_by_key(|d| Some(d.letter) != selected);
+        for d in drives {
+            let r = a.cut_top(72.0).inset(0.0, 4.0);
+            ui.card(r);
+            if Some(d.letter) == selected && !st.cfg.bar.widgets.drive.is_empty() {
+                ui.p.stroke(r.inset(0.5, 0.5), 14.0, 1.0, ui.c.accent);
+            }
+            let mut q = r.inset(14.0, 11.0);
+            let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+            let mut t = q.cut_top(20.0);
+            ui.right(&format!("{} {} · {} {}", percent(d.busy), tr("active"), bytes(d.free), tr("free")), t.cut_right(180.0), 12.0, 400, c.dim);
+            ui.text(&name, t, 13.0, 600, c.text);
+            let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
+            let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
+            ui.p.fill(b, 3.5, c.track);
+            ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+            ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+        }
+        return;
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;
@@ -1543,13 +1716,13 @@ mod tests {
         st.cfg.bar.order = vec![Island::Apps, Island::Ai, Island::Status];
         st.cfg.bar.resource_cluster = true;
         st.cfg.bar.widgets.hide_ai = true;
-        assert!(resource_cards(&st).is_empty());
-        assert!(!st.widget_ready(Island::Memory));
+        assert!(resource_cards(&st, 0).is_empty());
+        assert!(!st.widget_ready(0, Island::Memory));
         st.cfg.bar.order.push(Island::Cpu);
-        assert!(st.widget_ready(Island::Memory));
-        assert_eq!(resource_cards(&st).len(), 1);
+        assert!(st.widget_ready(0, Island::Memory));
+        assert_eq!(resource_cards(&st, 0).len(), 1);
         st.cfg.bar.widgets.hide_ai = false;
-        assert_eq!(resource_cards(&st).len(), 2);
+        assert_eq!(resource_cards(&st, 0).len(), 2);
     }
 
     #[test]

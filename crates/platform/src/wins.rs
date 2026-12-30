@@ -170,7 +170,9 @@ impl Lister {
 }
 
 pub fn toggle_desktop() -> windows::core::Result<()> {
-    crate::keys::toggle_desktop();
+    if !crate::taskbar::toggle_desktop() {
+        crate::keys::toggle_desktop();
+    }
     Ok(())
 }
 

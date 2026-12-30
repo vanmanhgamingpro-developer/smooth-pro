@@ -40,7 +40,13 @@ cargo test --workspace
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests the MSI build and publishes the package.
+[The workflow](.github/workflows/release.yml) compares the three, tests the MSI build, signs the update and verifies the
+detached signature with the new executable before publishing the MSI and `.msi.sig` together.
+The signing step reads `SMOOTH_UPDATE_SIGNING_KEY` (base64 PKCS#8, ECDSA P-256) from Actions secrets. Its public key must
+match [the key embedded in the app](installer/update-public-key.bin). Older installed versions need that same key to accept an update.
+Local builds only require the public key. A maintainer with the matching Windows DPAPI backup can sign a build with
+`.\installer\sign-update.ps1 -Version x.y.z -LocalKey` in PowerShell 7.2+ and check it with
+`target\release\smooth.exe --verify-update out\Smooth-Pro-x.y.z-x64.msi` (exit code 0 on success).
 Try installing and upgrading with Windows Installer before tagging a release. Windows Installer blocks downgrades.
 
 ## Reporting a problem

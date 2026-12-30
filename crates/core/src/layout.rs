@@ -117,12 +117,17 @@ impl IslandDrag {
         self.slots[to].0
     }
 
+    pub fn follow_pointer(&self, row: &mut [(Island, Rect)], width: f32) {
+        if let Some((_, r)) = row.iter_mut().find(|p| p.0 == self.item()) {
+            r.x = (self.x - self.grip).clamp(0.0, (width - r.w).max(0.0));
+        }
+    }
+
     /// Only the source monitor previews the move. Other monitors see the committed order on release.
     pub fn preview(&self, row: &mut [(Island, Rect)], width: f32) {
         let Some(from) = row.iter().position(|p| p.0 == self.item()) else { return };
         let target = self.target();
         let to = row.iter().position(|p| p.0 == target).unwrap_or(from);
-        let w = row[from].1.w;
         if to > from {
             let step = row[from + 1].1.x - row[from].1.x;
             for (_, r) in &mut row[from + 1..=to] {
@@ -134,7 +139,7 @@ impl IslandDrag {
                 r.x += step;
             }
         }
-        row[from].1.x = (self.x - self.grip).clamp(0.0, (width - w).max(0.0));
+        self.follow_pointer(row, width);
     }
 }
 

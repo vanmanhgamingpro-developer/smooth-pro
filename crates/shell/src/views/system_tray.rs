@@ -1,5 +1,5 @@
 //! Individual system buttons share the glass, but have their own hit areas and menus.
-use super::bar::{battery_glyph, bluetooth_glyph_for, bluetooth_label, degrees, net_glyph, percent, sky_glyph, volume_glyph, Flow};
+use super::bar::{battery_glyph, bluetooth, degrees, net_glyph, percent, sky_glyph, volume_glyph, Flow};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{DayLabel, StatusItem};
@@ -7,7 +7,7 @@ use smooth_core::date::{minutes, span};
 use smooth_core::i18n::{long_date, tr};
 use smooth_core::{rect, Rect};
 
-fn button<'a>(ui: &'a mut Ui, r: Rect, name: &str, detail: &str, act: Act, menu: Menu) -> &'a mut Spot {
+pub(super) fn button<'a>(ui: &'a mut Ui, r: Rect, name: &str, detail: &str, act: Act, menu: Menu) -> &'a mut Spot {
     let s = ui.spot(r.center(r.w, 34.0), name, 10.0, act);
     s.alt = Act::Open(What::Menu(menu));
     s.detail = detail.into();
@@ -181,18 +181,7 @@ pub(super) fn bar(f: &mut Flow, st: &State, ctx: Ctx) {
             });
         }
         if item == StatusItem::Bluetooth && cfg.bluetooth {
-            let devices: Vec<_> = st.net.devices.iter().filter(|d| d.connected && d.battery.is_some()).collect();
-            if !devices.is_empty() {
-                let levels = devices.iter().filter_map(|d| d.battery).map(|v| format!("{v}%")).collect::<Vec<_>>().join(" · ");
-                let names = devices.iter().map(|d| bluetooth_label(st, &d.name)).collect::<Vec<_>>().join(", ");
-                let width = cell + f.sh.measure(&levels, 12.0, 500, None).0.ceil() + 8.0;
-                let low = devices.iter().filter_map(|d| d.battery).min().is_some_and(|v| v <= 15);
-                f.add(width, |ui, mut r| {
-                    button(ui, r, tr("Bluetooth batteries"), &names, Act::Toggle(What::Quick(Quick::Bluetooth)), Menu::Network);
-                    ui.p.icon(devices.first().map_or(g::BLUETOOTH, |d| bluetooth_glyph_for(st, &d.name)), r.cut_left(cell), 16.0, if low { ui.c.bad } else { ui.c.text });
-                    ui.text(&levels, r, 12.0, 500, if low { ui.c.bad } else { ui.c.dim });
-                });
-            }
+            bluetooth(f, st, ctx, true);
         }
         if item == StatusItem::Volume && !cfg.volume && !cfg.network && battery.is_none() {
             f.add(cell, |ui, r| {

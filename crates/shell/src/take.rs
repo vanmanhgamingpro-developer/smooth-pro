@@ -54,6 +54,9 @@ pub fn start(link: &Link, load: Load) -> bool {
         // The button went down in one of our windows. Sharing the state of the input with that
         // thread lets this one take over the pointer.
         let shared = AttachThreadInput(me, ui, true).as_bool();
+        if let Load::Files(files) = &load {
+            files.iter().for_each(|file| smooth_platform::vault::lend(file));
+        }
         let done = drag(&load);
         if shared {
             let _ = AttachThreadInput(me, ui, false);

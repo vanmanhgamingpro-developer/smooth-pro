@@ -1,0 +1,365 @@
+[general]
+language = "auto"
+name = ""
+size = "normal"
+replace_taskbar = true
+start_with_windows = true
+win_key = true
+alt_tab = true
+media_keys = true
+clips_key = true
+clock = "auto"
+week_starts_monday = true
+welcomed = true
+updates = true
+update_notifications = true
+download_updates = false
+
+[context]
+paused = false
+presentation = false
+battery_wallpaper = false
+battery_calm = false
+maximized = false
+max_opacity = 78
+schedule = "manual"
+day = 7
+night = 19
+light = ""
+dark = ""
+home_key = 0
+
+[context.screens]
+
+[context.shortcuts]
+
+[presets]
+
+[look]
+theme = "dark"
+glass = "live"
+recent = []
+tint = 0.62
+accent = ""
+font = ""
+style = "springy"
+speed = "normal"
+panel_ms = 0
+marquee = true
+album_colour = true
+
+[look.surfaces.all]
+
+[look.surfaces.taskbar]
+
+[look.surfaces.panels]
+
+[look.surfaces.start]
+
+[look.surfaces.home]
+
+[look.surfaces.menu]
+
+[look.surfaces.settings]
+
+[look.surfaces.tiles]
+
+[bar]
+edge = "bottom"
+alignment = "center"
+center_apps = false
+spacing = 8
+compact_widgets = true
+resource_cluster = true
+lock_order = false
+order = [
+    "disk",
+    "network",
+    "github",
+    "memory",
+    "apps",
+    "pill",
+    "cpu",
+    "ai",
+    "bluetooth",
+    "wallpaper",
+    "tray",
+    "status",
+]
+hidden_widgets = [
+    "disk",
+    "bluetooth",
+    "wallpaper",
+    "github",
+]
+all_screens = true
+apps_on = "everywhere"
+floating_panels = true
+hide = "never"
+reserve_space = true
+icon_size = 26.0
+magnify = true
+middle_click_closes = false
+labels = true
+disk = "free"
+hidden_apps = []
+start_pins = [
+    "Microsoft.Windows.Containers.Sandbox",
+    "Microsoft.Windows.Explorer",
+    "xyz.xai247.switch",
+    "electron.app.Antigravity",
+    'C:\Users\vanmanhgaming\Desktop\Antigravity IDE.lnk',
+    "Brave._crx_agimnkijcamfeangaknmldooml",
+    "Brave._crx_nlalbmkafgooblidblkmlhhpnc",
+    "Brave._crx_kippjfofjhcoapiogbkgbpmgej",
+    "com.vng.zalo",
+    "com.squirrel.Discord.Discord",
+    "Brave",
+]
+tray_pins = ["app:unikeynt:6847"]
+
+[bar.geometry]
+shape = "islands"
+stretch = false
+edge_to_edge = false
+square_corners = false
+wrap_widgets = false
+height = 40
+margin = 8
+padding = 5
+icon_gap = 14
+start_size = 26
+vertical = "center"
+offset = 0
+width = 100
+locked = []
+
+[bar.geometry.priority]
+
+[bar.geometry.anchors]
+pill = "left"
+
+[bar.geometry.min_width]
+
+[bar.geometry.max_width]
+
+[bar.widgets]
+rate = "auto"
+adapter = ""
+up = ""
+down = ""
+stacked = false
+fixed_width = false
+average = 1
+quiet_kb = 0
+interval = 2
+cpu = "auto"
+gpu = "load"
+graphics_card = ""
+memory = "auto"
+cpu_threshold = 80
+memory_threshold = 80
+drive = ""
+drive_letter = false
+hide_absent = false
+low_space = 10
+space_gb = false
+hide_ai = false
+reset_time = false
+cover = true
+progress = true
+transport = true
+remaining = false
+keep_timer = false
+keep_paused = true
+
+[bar.widgets.actions]
+
+[bar.home_tile]
+mode = "greeting"
+previous = "activity"
+idle = "greeting"
+text = ""
+show_name = true
+panel_name = true
+transient = "tray"
+previous_popup = "tray"
+volume_ms = 1500
+player = true
+paused = true
+timer = true
+events = true
+agents = true
+
+[bar.grouping]
+chrome = "profile"
+edge = "profile"
+brave = "profile"
+separate_windows = false
+order = [
+    "Microsoft.Windows.Containers.Sandbox",
+    "Microsoft.Windows.Explorer",
+    "xyz.xai247.switch",
+    'C:\Users\vanmanhgaming\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Antigravity.lnk',
+    'D:\App\Antigravity IDE\Antigravity IDE.exe',
+    "Brave._crx_agimnkijcamfeangaknmldooml",
+    "Brave._crx_nlalbmkafgooblidblkmlhhpnc",
+    "Brave._crx_kippjfofjhcoapiogbkgbpmgej",
+    "com.vng.zalo",
+    "com.squirrel.Discord.Discord",
+    "profile:brave.userdata.profile1",
+    "profile:brave",
+    "profile:brave.userdata.profile2",
+    "electron.app.Antigravity",
+    "com.hyperbeam.desktop",
+]
+
+[bar.grouping.overrides]
+
+[bar.grouping.aliases]
+
+[bar.grouping.folders]
+
+[bar.grouping.colors]
+
+[bar.grouping.links]
+
+[bar.buttons]
+badges = false
+counts = true
+click = "cycle"
+minimize_active = true
+wheel = false
+middle_disabled = false
+middle_current = false
+indicator = "line"
+active_color = ""
+open_color = ""
+minimized_color = ""
+alert_color = ""
+indicator_width = 16
+indicator_height = 3
+hover_ms = 450
+zoom = 40
+reach = 92
+indicator_gap = 2
+previews = true
+thumbnail_size = 230
+
+[bar.icons]
+
+[bar.start_targets]
+'C:\Users\vanmanhgaming\Desktop\Antigravity IDE.lnk' = 'D:\App\Antigravity IDE\Antigravity IDE.exe'
+"Microsoft.Windows.Containers.Sandbox" = 'C:\WINDOWS\system32\WindowsSandbox.exe'
+"com.squirrel.Discord.Discord" = 'C:\Users\vanmanhgaming\AppData\Local\Discord\Discord.exe'
+"com.vng.zalo" = 'C:\Users\vanmanhgaming\AppData\Local\Programs\Zalo\Zalo.exe'
+"electron.app.Antigravity" = 'C:\Users\vanmanhgaming\AppData\Local\Programs\antigravity\Antigravity.exe'
+"xyz.xai247.switch" = 'D:\App\XAI247 Switch\xai247-switch.exe'
+
+[tray]
+icon_size = 16
+icon_gap = 16
+rows = 6
+arrow_last = false
+attention = []
+attention_seconds = 15
+max_pins = 0
+volume_step = 2
+corner = 8
+date = "system"
+second_zone = false
+utc_offset = 0
+buttons = [
+    "weather",
+    "privacy",
+    "keyboard",
+    "language",
+    "network",
+    "volume",
+    "battery",
+    "bluetooth",
+    "clock",
+    "bell",
+    "desktop",
+]
+align_right = true
+chevron = true
+columns = 5
+order = []
+language = true
+touch_keyboard = false
+network = true
+volume = true
+battery = true
+battery_percent = true
+bluetooth = false
+privacy = true
+clock = true
+two_rows = true
+seconds = false
+bell = true
+show_desktop = true
+
+[home]
+media = true
+media_source = ""
+timer = true
+stash = true
+todo = true
+notifications = true
+calendar = true
+focus_minutes = 25
+
+[weather]
+units = "celsius"
+
+[weather.town]
+name = "Vũng Tàu"
+region = "Bà Rịa - Vũng Tàu, Việt Nam"
+lat = 10.34599
+lon = 107.08426
+
+[search]
+engine = "google"
+files = true
+recent = true
+all_apps = false
+
+[alerts]
+do_not_disturb = false
+in_pill = true
+codes = true
+seconds = 6
+agents = "off"
+shots = true
+muted = []
+
+[games]
+step_aside = false
+exes = []
+
+[feeds]
+github = ""
+calendars = ["https://calendar.google.com/calendar/ical/vi.vietnamese%23holiday%40group.v.calendar.google.com/public/basic.ics"]
+clipboard = true
+remember = 150
+forget_days = 0
+
+[ai]
+t3 = true
+codex = true
+antigravity = true
+antigravity_group = ""
+sources = ['C:\Users\vanmanhgaming\.gemini\antigravity\scratch\9router-limits\limits.json']
+number = "fullest"
+count = "left"
+detail = "logos"
+layout = "rings"
+avatar = "circle"
+openai = "normal"
+warn = true
+
+[ai.accounts]
+'C:\Users\vanmanhgaming\.gemini\antigravity\scratch\9router-limits\limits.json#9Router' = "bar"
+
+[bluetooth.devices]

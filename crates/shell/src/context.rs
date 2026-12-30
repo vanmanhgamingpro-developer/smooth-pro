@@ -39,6 +39,7 @@ use smooth_core::config::{Alignment, Edge, Island, Size};
 use smooth_core::context::Display;
 use smooth_platform::util::{monitor_identity, Monitor};
 
+#[derive(Clone)]
 pub struct DisplayInfo {
     pub screen: Monitor,
     pub key: String,
@@ -75,7 +76,7 @@ impl State {
         self.display(id).and_then(|d| d.tray_right).unwrap_or(self.cfg.tray.align_right)
     }
     pub fn shows_on(&self, id: isize, i: Island) -> bool {
-        self.display(id).and_then(|d| d.enabled.get(&i)).copied().unwrap_or(i == Island::Tray || self.cfg.bar.shows(i))
+        self.cfg.bar.shows_on(i, self.display(id))
     }
     pub fn on_battery(&self) -> bool {
         self.battery.as_ref().is_some_and(|b| !b.plugged)

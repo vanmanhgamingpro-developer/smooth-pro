@@ -1,5 +1,113 @@
 # Changes
 
+## 1.2.0 — Notifications, GPU and clipboard tools
+
+### English
+
+Smooth Pro 1.2.0 for Windows 11 x64 incorporates selected changes from fursonek’s [Smooth 0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0) and [0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1).
+
+- **Notifications.** Home picks up new alerts sooner. Clicking a supported Discord or Electron notification opens the relevant conversation. Dismissed alerts stay dismissed.
+- **GPU.** Enable **Settings → Widgets → GPU** to see load, VRAM or temperature on the Taskbar or in Resources. Choose a card or follow the busiest one. The widget shows load when the driver lacks temperature data. Open details to see which apps use the GPU.
+- **Clipboard.** In **Win+V**, show a QR code for a copied link or extract text from a picture with Windows OCR. Set history size and expiry for unpinned items under **Privacy**.
+- **Local storage.** Windows DPAPI encrypts the history list and new clipboard pictures for your Windows account. The list migrates automatically. Older PNGs stay readable. Opening, editing, revealing or dragging a picture as a file leaves it as a regular PNG.
+- **Start.** Press **Win+X** or right-click Start for Windows tools. Search includes Desktop shortcuts and executable names and tolerates typos and missing accents.
+- **Calendar and timers.** Add a local `.ics` file or an HTTPS calendar, view recurring meetings across time zones and open supported meeting links. Active timers and focus sessions resume after a restart.
+- **Taskbar and startup.** Improve the handoff to Explorer and the Show desktop button. Recognize short Windows paths and refresh outdated Startup shortcuts after MSI upgrades while respecting Windows startup preferences.
+
+### Tiếng Việt
+
+Smooth Pro 1.2.0 cho Windows 11 x64 tích hợp các thay đổi chọn lọc từ [Smooth 0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0) và [0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1) của fursonek.
+
+- **Thông báo.** Home nhận thông báo sớm hơn. Bấm vào thông báo Discord hoặc ứng dụng Electron có hỗ trợ để mở đúng cuộc trò chuyện. Thông báo đã đóng sẽ không hiện lại.
+- **GPU.** Bật **Cài đặt → Widget → GPU** để xem tải GPU, VRAM hoặc nhiệt độ trên Taskbar hoặc trong Cụm tài nguyên. Bạn có thể chọn một card hoặc theo dõi card bận nhất. Nếu driver thiếu dữ liệu nhiệt độ, widget hiển thị tải GPU. Mở chi tiết để xem app nào đang dùng GPU.
+- **Clipboard.** Trong **Win+V**, tạo mã QR từ link đã copy hoặc dùng Windows OCR để lấy chữ từ ảnh. Vào **Quyền riêng tư** để chọn số mục lưu và thời gian tự xóa các mục chưa ghim.
+- **Lưu trữ.** Windows DPAPI mã hóa danh sách lịch sử và ảnh clipboard mới theo tài khoản Windows. App tự chuyển đổi danh sách cũ. Ảnh PNG cũ vẫn đọc được. Khi bạn mở, sửa, hiện ảnh trong Explorer hoặc kéo ảnh ra dưới dạng file, ảnh đó được lưu thành PNG thông thường.
+- **Start.** Nhấn **Win+X** hoặc bấm chuột phải vào Start để mở công cụ Windows. Tìm kiếm hỗ trợ shortcut trên Desktop, tên file chạy, từ gõ sai và tiếng Việt không dấu.
+- **Lịch và hẹn giờ.** Thêm file `.ics` trên máy hoặc lịch HTTPS, xem cuộc họp lặp lại theo múi giờ và mở link họp được hỗ trợ. Bộ đếm giờ và phiên tập trung đang chạy sẽ tiếp tục sau khi khởi động lại.
+- **Taskbar và Startup.** Cải thiện cách Smooth Pro phối hợp với Explorer và nút Hiện desktop. App nhận diện đường dẫn rút gọn của Windows, làm mới shortcut Startup đã cũ sau khi nâng cấp MSI và tôn trọng lựa chọn khởi động trong Windows.
+
+## 1.1.1 — In-app MSI updates
+
+### English
+
+**[Download Smooth Pro 1.1.1 for Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.1/Smooth-Pro-1.1.1-x64.msi)**
+
+If you use 1.1.0 or earlier, install this MSI once to enable future updates inside Smooth Pro.
+
+- Open **Settings → Updates** to check for a stable release, review changes and see the download size. Skip a version or bring it back with **Show again**.
+- Smooth Pro checks GitHub after startup and every six hours by default. Automatic checks pause during games, presentations and low battery. You can turn off checks or Home notifications.
+- Background downloads are optional and off by default. Choose **Update now** to download and install, or **Install now** if the package is already verified. Close the panel during download to defer installation.
+- Smooth Pro checks the MSI size, SHA-256 and detached update signature. It backs up your settings, hands the desktop back to Windows and reopens after Windows Installer finishes.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.1.1 cho Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.1/Smooth-Pro-1.1.1-x64.msi)**
+
+Nếu đang dùng 1.1.0 hoặc cũ hơn, bạn cần cài MSI này một lần để nhận các bản cập nhật tiếp theo ngay trong app.
+
+- Vào **Cài đặt → Cập nhật** để kiểm tra bản ổn định, xem điểm mới và dung lượng tải. Bạn có thể bỏ qua một phiên bản rồi chọn **Hiện lại** khi cần.
+- Mặc định Smooth Pro kiểm tra GitHub sau khi mở app và mỗi 6 giờ. App tạm dừng tự kiểm tra khi chơi game, trình chiếu hoặc pin yếu. Bạn có thể tắt kiểm tra tự động hoặc thông báo trên ô Home.
+- Tải nền mặc định tắt. Chọn **Cập nhật ngay** để tải và cài, hoặc **Cài ngay** nếu gói đã được xác minh. Đóng bảng khi đang tải để cài sau.
+- Smooth Pro kiểm tra dung lượng MSI, SHA-256 và chữ ký riêng của bản cập nhật. App sao lưu cài đặt, trả lại Taskbar cho Windows và tự mở lại khi Windows Installer hoàn tất.
+
+## 1.1.0 — Start folders, Taskbar controls and resource monitoring
+
+### English
+
+**[Download Smooth Pro 1.1.0 for Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.0/Smooth-Pro-1.1.0-x64.msi)**
+
+#### Start folders
+
+- Drag a pinned app between tiles to reorder it, or hold it over another app to create a folder. Rename with **F2**, move with **Ctrl + arrow keys**, open with **Enter** and return with **Esc**. On touchscreens, swipe to scroll and hold a pin before dragging.
+- Right-click a pin to move it into a folder, move it out or dissolve the folder. Search includes apps inside folders. Start follows Taskbar pins until your first edit and remembers an intentionally empty list.
+
+#### Taskbar and Bluetooth
+
+- Move, lock or hide the Resource cluster as one tile. It remembers your selected metrics and its position when you switch layouts or open a saved preset.
+- Taskbar dragging, arrow buttons and the right-click menu follow the same alignment rules. Per-screen selections now apply inside the cluster.
+- Each Bluetooth battery has its own icon and low-battery colour. In **Settings → System tray**, choose **Show first** for devices you want to keep visible. Click **+N** to see the others.
+- New profiles place Home and apps on the left, with CPU, RAM, Network, AI and music on the right when available. Taskbar space is reserved from the first run. You can enable startup on the welcome screen.
+
+#### Resources, AI limits and Diagnostics
+
+- Open a card in Resources for CPU, RAM, Disk, Network or AI details. Return with Back or Esc. Bluetooth in overflow opens the device list.
+- Sample only requested metrics, refresh disk space separately and list the busiest processes only in CPU and RAM details. Resume with fresh measurements after games.
+- Refresh an AI source directly on its card. See the source, age and estimated values after a reset. A slow custom source can finish independently.
+- Check Startup, screen scaling, Taskbar work areas and last readings under Settings → Diagnostics. Preview the summary before copying. The MSI edition links to GitHub Releases from About.
+
+#### Music and appearance
+
+- Choose Spotify or another player under **Settings → Widgets → Music** or below the album cover. Smooth Pro remembers the preference, follows Windows while the player is away and switches back when it returns.
+- Compare two built-in or saved presets in **Settings → Appearance → Presets**. Each screen shows how many app buttons fit, which widgets shrink and how many items move into the menu. Try either layout for 15 seconds and press **Esc** to revert.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.1.0 cho Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.0/Smooth-Pro-1.1.0-x64.msi)**
+
+#### Thư mục trong Start
+
+- Kéo app đã ghim vào giữa hai ô để đổi thứ tự hoặc giữ trên một app khác để tạo thư mục. Dùng **F2** để đổi tên, **Ctrl + phím mũi tên** để di chuyển, **Enter** để mở và **Esc** để quay lại. Trên màn hình cảm ứng, vuốt để cuộn và nhấn giữ trước khi kéo.
+- Nhấp chuột phải để chuyển app vào hoặc ra khỏi thư mục, hoặc giải tán thư mục. Search tìm được app bên trong thư mục. Start dùng danh sách ghim của Taskbar đến lần chỉnh đầu tiên và nhớ cả khi bạn bỏ ghim hết.
+
+#### Taskbar và Bluetooth
+
+- Di chuyển, khóa hoặc ẩn **Cụm tài nguyên** như một ô. Ứng dụng nhớ các chỉ số đã chọn và vị trí của cụm khi đổi bố cục hoặc mở preset đã lưu.
+- Kéo trên Taskbar, dùng mũi tên và menu chuột phải đều áp dụng cùng quy tắc căn lề. Tùy chọn từng màn hình áp dụng cho cả chỉ số trong cụm.
+- Mỗi thiết bị Bluetooth có icon riêng. Chỉ thiết bị sắp hết pin hiện màu đỏ. Vào **Cài đặt → System tray → Ưu tiên hiển thị** để ghim thiết bị, bấm **+N** để xem các thiết bị còn lại.
+- Với hồ sơ mới, Home và app nằm bên trái. CPU, RAM, Mạng, AI và Nhạc nằm bên phải khi có dữ liệu. **Giữ chỗ cho Taskbar** bật sẵn. Bạn có thể bật **Mở cùng Windows** trên màn chào.
+
+#### Tài nguyên, hạn mức AI và Chẩn đoán
+
+- Bấm từng thẻ trong Tài nguyên để xem chi tiết CPU, RAM, Disk, Mạng hoặc hạn mức AI. Dùng nút quay lại hoặc Esc để về bảng tổng. Bluetooth trong menu tràn mở danh sách thiết bị.
+- Chỉ lấy mẫu các chỉ số cần dùng, đọc dung lượng Disk theo lịch riêng và chỉ liệt kê tiến trình khi mở chi tiết CPU hoặc RAM. Lấy mẫu mới khi thoát game.
+- Làm mới từng nguồn ngay trên thẻ hạn mức AI. Xem nguồn, thời điểm đọc và giá trị ước tính sau khi reset. Nguồn tùy chỉnh chậm cập nhật độc lập.
+- Vào Cài đặt → Chẩn đoán để kiểm tra Startup, DPI, vùng giữ chỗ Taskbar và lần cập nhật gần nhất. Xem trước tóm tắt rồi sao chép. Bản MSI có nút mở GitHub Releases trong Giới thiệu.
+
+#### Nhạc và giao diện
+
+- Chọn Spotify hoặc trình phát khác tại **Cài đặt → Widget → Nhạc** hoặc ngay dưới ảnh bìa. Smooth Pro nhớ nguồn ưu tiên, tạm theo Windows khi nguồn đó đóng rồi tự chuyển lại khi nguồn xuất hiện.
+- So sánh hai preset có sẵn hoặc đã lưu trong **Cài đặt → Giao diện → Preset**. Xem số app vừa khung, widget bị thu gọn và số mục chuyển vào menu trên từng màn hình. Thử từng bố cục trong 15 giây và nhấn **Esc** để hoàn tác.
+
 ## 1.0.8 — AI limits, touch scrolling, startup, Taskbar space and Home popups
 
 ### English

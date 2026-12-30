@@ -16,6 +16,7 @@ pub enum Key {
     /// Win+1…9, counted from 0; with Shift: a new window.
     App(usize, bool),
     Quick,
+    Tools,
     Tray,
     Calendar,
     Tasks,
@@ -210,6 +211,7 @@ impl Machine {
                     0x42 if !self.shift => Some(Key::Tray),
                     0x4E if !self.shift => Some(Key::Calendar),
                     0x20 => Some(Key::Keyboard(self.shift)),
+                    0x58 if !self.shift => Some(Key::Tools),
                     // Win+Shift+S is a screenshot and stays with Windows.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
@@ -398,7 +400,7 @@ mod tests {
     }
     #[test]
     fn tray_shortcuts_open_once_and_win_space_switches_language() {
-        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar)] {
+        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar), (VK_X, Key::Tools)] {
             let sequence = [(LWIN, true), (vk.0, true), (vk.0, true), (vk.0, false), (LWIN, false)];
             let v = run(&mut Machine::default(), &ALL, &sequence);
             assert_eq!(v[1].key, Some(key));

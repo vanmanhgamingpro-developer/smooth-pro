@@ -74,12 +74,12 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
-        What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
+        What::Island(i) | What::Widget(i) | What::ResourceDetail(i) => settings::island_name(*i).into(),
         What::Tasks => tr("Task Manager").into(),
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+pub fn topics(st: &State, w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
@@ -91,32 +91,38 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | EDIT | STATS | LIMITS | TIMER | MEDIA,
         What::Island(I::Memory) => STATS | LIMITS | CLOCK | ICONS,
-        What::Island(I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK,
+        What::Island(I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK,
         What::Island(I::Bluetooth) | What::Widget(I::Bluetooth) => NET | CLOCK,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK | ICONS,
+        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) | What::ResourceDetail(_) => STATS | NET | LIMITS | CLOCK | ICONS,
         What::Tasks => STATS | ICONS | EDIT | VIEW,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK | ICONS,
-        What::Island(I::Media) | What::Widget(I::Media) => MEDIA | ICONS | VIEW,
+        What::Island(I::Media) | What::Widget(I::Media) => MEDIA | PLAYERS | ICONS | VIEW,
         What::Island(I::Timer) | What::Widget(I::Timer) => TIMER | EDIT | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Home => MEDIA | PLAYERS | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
-        What::Update => UPDATE | VIEW,
+        What::Update => UPDATE | VIEW | POWER,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Menu(Menu::MediaSources) => VIEW | PLAYERS | MEDIA | APPS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
-        What::Settings(Page::Widgets) => VIEW | EDIT | ICONS | STATS | LIMITS,
-        What::Settings(Page::Ai) => VIEW | EDIT | ICONS | CLOCK | LIMITS,
+        What::Settings(Page::Look) if st.editor.tab == crate::editor::Tab::Presets && st.editor.compare.is_some() && !settings::find::active(st) => {
+            VIEW | EDIT | ICONS | UPDATE | APPS | MEDIA | NET | POWER | LIMITS | TRAY | KEYBOARD | PRIVACY | WEATHER | AGENDA
+        }
+        What::Settings(Page::Widgets) => VIEW | EDIT | ICONS | STATS | LIMITS | PLAYERS | MEDIA,
+        What::Settings(Page::Diagnostics) => VIEW | EDIT | ICONS | CLOCK | STATS | NET | LIMITS,
+        What::Settings(Page::Updates) => VIEW | EDIT | ICONS | UPDATE | POWER,
+        What::Settings(Page::Ai | Page::Alerts) => VIEW | EDIT | ICONS | CLOCK | LIMITS,
         What::Settings(Page::SystemTray) => VIEW | EDIT | ICONS | TRAY | CLOCK | SECONDS | NET,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
@@ -166,7 +172,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), format!("{:?}", st.start.folder)),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Widget(I::Apps) => ("more".into(), st.draft(Field::FindApp).to_owned()),
         What::Tasks => (
@@ -198,11 +204,19 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
-        What::Tasks => widgets::tasks_size(ctx),
+        What::Widget(_) | What::ResourceDetail(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
+        What::Tasks => widgets::tasks_size(st, ctx),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
-        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Tip(t) => {
+            let width = sh.measure(t, 12.5, 400, None).0.ceil().min(420.0).min((ctx.w - 48.0).max(1.0));
+            if t.contains('\n') {
+                let height = sh.measure(t, 12.5, 400, Some(width + 2.0)).1.ceil();
+                (width + 22.0, (height + 14.0).clamp(30.0, 176.0))
+            } else {
+                (width + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0)
+            }
+        }
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
@@ -228,7 +242,7 @@ pub fn radius(st: &State, monitor: isize, w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        What::Widget(_) | What::ResourceDetail(_) | What::Weather | What::Windows(_) => 24.0,
         What::Tasks => 22.0,
         _ => 28.0,
     }
@@ -249,11 +263,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
-        What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::Widget(_) | What::ResourceDetail(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Tasks => widgets::tasks_draw(ui),
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
             let mut a = ui.p.area();
+            if t.contains('\n') {
+                ui.para(t, a.inset(10.0, 7.0), 12.5, ui.c.text);
+                return;
+            }
             if let Some(c) = swatch(t) {
                 a.cut_left(9.0);
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
@@ -278,7 +296,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
+        What::Widget(_) | What::ResourceDetail(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         What::Tasks => widgets::tasks_body(ui),
         _ => {}
     }
@@ -287,6 +305,19 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multi_line_tips_fit_their_details_and_stay_inside_narrow_displays() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
+        let st = State::new(Default::default(), look);
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { monitor: 1, w: 380.0, h: 600.0, apps: 0, wrapped: 0, extra: 0 };
+        let one = size(&st, &sh, ctx, &What::Tip("Edge".into()));
+        assert_eq!(one.1, 30.0);
+        let text = "Thử trọn bộ · 12/40 · Thu gọn 3 · Menu 30\nỨng dụng khác · 28\nMenu · Nhạc, Mạng";
+        let detail = size(&st, &sh, ctx, &What::Tip(text.into()));
+        assert!(detail.0 < ctx.w && detail.1 >= sh.measure(text, 12.5, 400, Some(detail.0 - 20.0)).1 + 14.0);
+    }
+
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };

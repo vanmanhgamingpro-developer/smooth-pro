@@ -246,6 +246,7 @@ fn presets(l: &mut List) {
     let st = l.ui.st;
     let parts = st.editor.parts;
     l.note(tr("Test for 15 seconds. Choose Keep changes or press Esc to go back."));
+    super::compare::rows(l);
     let row = l.a.cut_top(44.0);
     if !l.dry {
         let labels = [(tr("Appearance"), parts.appearance), (tr("Layout and Home"), parts.layout), (tr("Grouping"), parts.groups)];

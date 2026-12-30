@@ -1,5 +1,6 @@
 //! Small helpers shared by the other modules.
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -23,6 +24,14 @@ pub fn id(h: HWND) -> isize {
 pub fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())])
 }
+pub fn read(path: impl AsRef<Path>) -> Option<String> {
+    read_up_to(path.as_ref(), 8 << 20)
+}
+fn read_up_to(path: &Path, most: u64) -> Option<String> {
+    let mut b = vec![];
+    std::fs::File::open(path).ok()?.take(most + 1).read_to_end(&mut b).ok()?;
+    (b.len() as u64 <= most).then(|| String::from_utf8_lossy(&b).into_owned())
+}
 /// Take over a string allocated by COM.
 pub fn take(p: PWSTR) -> String {
     unsafe {
@@ -42,6 +51,17 @@ pub fn data_dir() -> PathBuf {
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(smooth_core::APP)
+}
+/// Resolve Windows tools independently of the working directory and PATH.
+pub fn system_dir() -> Option<PathBuf> {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut dir = [0u16; 512];
+    let n = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
+    (n > 0 && n < dir.len()).then(|| PathBuf::from(String::from_utf16_lossy(&dir[..n])))
+}
+
+pub fn system_installer() -> Option<PathBuf> {
+    Some(system_dir()?.join("msiexec.exe"))
 }
 
 pub fn now() -> i64 {
@@ -123,12 +143,15 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     let b = reg_bytes(root, path, name)?;
     Some(text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
 }
+pub fn windows_build() -> Option<u32> {
+    static BUILD: std::sync::LazyLock<Option<u32>> =
+        std::sync::LazyLock::new(|| reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse().ok()));
+    *BUILD
+}
+
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
-    static LIVE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
-    });
-    *LIVE
+    windows_build().is_some_and(|b| b >= 22000)
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
@@ -159,6 +182,15 @@ pub fn short_path(p: &std::path::Path) -> String {
     } else {
         text(&b[..n])
     }
+}
+
+/// Whether decimals are written with a comma, as the region settings of Windows have it.
+pub fn decimal_comma() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sDecimal").is_some_and(|d| d == ",")
+}
+/// Whether points part the thousands of a number there.
+pub fn thousand_points() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sThousand").is_some_and(|d| d == ".")
 }
 
 /// Choices the user made in Windows that the shell follows.
@@ -332,6 +364,23 @@ pub fn sha256(b: &[u8]) -> String {
     let mut sum = [0u8; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+}
+/// Verify an IEEE P1363 signature with a Windows ECDSA P-256 public key blob.
+pub fn verify_p256(public: &[u8; 72], message: &[u8], signature: &[u8]) -> bool {
+    use windows::Win32::Security::Cryptography::*;
+    let mut digest = [0u8; 32];
+    let mut key = BCRYPT_KEY_HANDLE::default();
+    unsafe {
+        if signature.len() != 64 || BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, message, &mut digest).is_err() {
+            return false;
+        }
+        if BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, None, BCRYPT_ECCPUBLIC_BLOB, &mut key, public, 0).is_err() {
+            return false;
+        }
+        let valid = BCryptVerifySignature(key, None, &digest, signature, BCRYPT_FLAGS(0)).is_ok();
+        let _ = BCryptDestroyKey(key);
+        valid
+    }
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
