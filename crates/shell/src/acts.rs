@@ -327,6 +327,16 @@ impl App {
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
             }
+            Act::RecentRemove(path) => {
+                self.st.recent.retain(|(_, p)| !p.eq_ignore_ascii_case(&path));
+                self.dirty |= topic::SEARCH;
+                jobs::remove_recent(path);
+            }
+            Act::RecentClear => {
+                self.st.recent.clear();
+                self.dirty |= topic::SEARCH;
+                jobs::clear_recent();
+            }
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;

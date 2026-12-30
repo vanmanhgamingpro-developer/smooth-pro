@@ -964,6 +964,7 @@ Icon folders = Thư mục icon
 Folder name = Tên thư mục
 Edit folder name = Đặt tên thư mục
 Remove from folder = Đưa ra khỏi thư mục
+Remove from list = Xóa khỏi danh sách
 Ungroup icons = Tách các icon
 Use the same name to group icons. Clear it to remove. = Nhập cùng tên để nhóm icon. Xóa tên để tách.
 Right-click an app to choose a folder. Edit a name below to create one. = Chuột phải vào app để chọn thư mục. Bấm Sửa bên dưới để đặt tên thư mục mới.

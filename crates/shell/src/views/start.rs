@@ -221,11 +221,15 @@ pub fn body(ui: &mut Ui) {
         return;
     }
     if recent(st) > 0 {
-        ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+        let mut head = a.cut_top(34.0).inset(6.0, 0.0);
+        let clear = tr("Clear everything");
+        let cw = ui.p.measure(clear, 12.0, 400) + 18.0;
+        ui.button(head.cut_right(cw).center(cw, 26.0), None, clear, Kind::Quiet, Act::RecentClear);
+        ui.text(tr("Recent"), head, 13.0, 600, c.dim);
         for row in st.recent[..recent(st)].chunks(2) {
             for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
-                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
+                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::Recent(path.clone())));
                 r.cut_left(8.0);
                 ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
                 r.cut_left(10.0);

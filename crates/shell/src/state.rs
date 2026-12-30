@@ -75,6 +75,7 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    Recent(String),
     Bar,
     Tile(Island),
     Network,
@@ -261,6 +262,8 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    RecentRemove(String),
+    RecentClear,
     TasksMinimize,
     TasksMaximize,
     Sort(Sort),

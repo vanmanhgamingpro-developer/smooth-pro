@@ -330,6 +330,12 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
+pub fn remove_recent(target: String) {
+    thread("recent-remove", move || os::apps::remove_recent(&target));
+}
+pub fn clear_recent() {
+    thread("recent-clear", os::apps::clear_recent);
+}
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));

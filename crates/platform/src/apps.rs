@@ -486,6 +486,31 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
     }
     out
 }
+
+/// Remove the Windows Recent shortcut(s) pointing to `target`, without touching the target file itself.
+pub fn remove_recent(target: &str) {
+    let Some(dir) = std::env::var_os("APPDATA") else { return };
+    let dir = PathBuf::from(dir).join(r"Microsoft\Windows\Recent");
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = f.path();
+        if p.extension().is_some_and(|e| e == "lnk") && link_target(&p.to_string_lossy()).is_some_and(|t| t.eq_ignore_ascii_case(target)) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Clear Windows Recent file shortcuts, without touching the target files themselves.
+pub fn clear_recent() {
+    let Some(dir) = std::env::var_os("APPDATA") else { return };
+    let dir = PathBuf::from(dir).join(r"Microsoft\Windows\Recent");
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = f.path();
+        if p.extension().is_some_and(|e| e == "lnk") && link_target(&p.to_string_lossy()).is_some_and(|t| !t.starts_with("\\\\") && Path::new(&t).is_file()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
