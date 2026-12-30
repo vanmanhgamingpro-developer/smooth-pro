@@ -802,13 +802,16 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     for t in &tasks[..n] {
         f.add(bar.app_slot(), |ui, r| {
             let name = st.app_name(&t.id);
-            let on = t.windows.contains(&st.active);
-            let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let is_tasks = t.id == "smooth:tasks";
+            let on = is_tasks || t.windows.contains(&st.active);
+            let alert = !is_tasks && st.alert(t);
+            let open = if t.windows.is_empty() || is_tasks { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
             let folder = t.id.strip_prefix("folder:");
             let s = ui.spot(r.center(r.w - 2.0, r.h - 4.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.tip = Some(name.clone());
-            if let Some(folder) = folder {
+            if is_tasks {
+                s.alt = Act::Close;
+            } else if let Some(folder) = folder {
                 s.alt = Act::Open(What::Menu(Menu::Folder(folder.into())));
             } else {
                 s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
@@ -823,28 +826,36 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 .filter(|b| !st.cfg.context.presentation && cfg.badges && !b.badge.is_empty())
                 .map(|b| b.badge.clone())
                 .or_else(|| (cfg.counts && t.windows.len() > 1).then(|| t.windows.len().min(99).to_string()));
-            let draw = if let Some(folder) = folder {
-                let icons = st.folder_on(folder, ctx.monitor).iter().take(4).filter_map(|m| st.icon(&m.id)).collect();
-                Drawn::Folder(icons)
-            } else {
-                match ui.st.icon(&t.id) {
-                    Some(b) => match (info.filter(|b| b.profile).and_then(|_| st.profile_avatar(&t.id)), badge) {
-                        (Some(avatar), _) => Drawn::Avatar(b, avatar),
-                        (None, Some(label)) => {
-                            let color = st.cfg.bar.grouping.colors.get(key).and_then(|v| Color::parse(v)).unwrap_or_else(|| {
-                                let colors = [0x8ebaff, 0xf8b06c, 0x88e4c0, 0xd0a2ff, 0xf698b9, 0x8ad7f8];
-                                let i = label.bytes().map(|b| b as usize).sum::<usize>() % colors.len();
-                                smooth_core::color::rgb(colors[i])
-                            });
-                            let left = info.is_some_and(|b| b.icon.to_ascii_lowercase().ends_with(".lnk"));
-                            Drawn::Badged(b, label, color, left)
-                        }
-                        (None, None) => Drawn::Icon(b, 1.0),
-                    },
-                    None => Drawn::Letter(name),
+            if is_tasks {
+                if let Some(b) = st.icon(r"C:\Windows\System32\taskmgr.exe") {
+                    ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw: Drawn::Icon(b, 1.0), magnify: true });
+                } else {
+                    ui.p.icon(g::SPEED, icon, bar.icon_size * 0.8, c.accent);
                 }
-            };
-            ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            } else {
+                let draw = if let Some(folder) = folder {
+                    let icons = st.folder_on(folder, ctx.monitor).iter().take(4).filter_map(|m| st.icon(&m.id)).collect();
+                    Drawn::Folder(icons)
+                } else {
+                    match ui.st.icon(&t.id) {
+                        Some(b) => match (info.filter(|b| b.profile).and_then(|_| st.profile_avatar(&t.id)), badge) {
+                            (Some(avatar), _) => Drawn::Avatar(b, avatar),
+                            (None, Some(label)) => {
+                                let color = st.cfg.bar.grouping.colors.get(key).and_then(|v| Color::parse(v)).unwrap_or_else(|| {
+                                    let colors = [0x8ebaff, 0xf8b06c, 0x88e4c0, 0xd0a2ff, 0xf698b9, 0x8ad7f8];
+                                    let i = label.bytes().map(|b| b as usize).sum::<usize>() % colors.len();
+                                    smooth_core::color::rgb(colors[i])
+                                });
+                                let left = info.is_some_and(|b| b.icon.to_ascii_lowercase().ends_with(".lnk"));
+                                Drawn::Badged(b, label, color, left)
+                            }
+                            (None, None) => Drawn::Icon(b, 1.0),
+                        },
+                        None => Drawn::Letter(name),
+                    }
+                };
+                ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            }
             if t.windows.is_empty() || cfg.indicator == Indicator::Off {
                 return;
             }

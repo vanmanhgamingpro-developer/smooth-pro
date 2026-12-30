@@ -757,6 +757,10 @@ impl App {
             }
             Tick::Found => {
                 self.st.editor.highlight = None;
+                if self.st.tasks_open {
+                    self.st.tasks_open = false;
+                    self.dirty |= topic::APPS;
+                }
                 self.dirty |= topic::VIEW;
             }
             Tick::Display => self.rebuild(),
@@ -1171,6 +1175,10 @@ impl App {
             },
             Msg::Towns(v) => {
                 st.towns = v;
+                if self.st.tasks_open {
+                    self.st.tasks_open = false;
+                    self.dirty |= topic::APPS;
+                }
                 self.dirty |= topic::VIEW;
             }
             Msg::Events(v) => {
@@ -1259,6 +1267,10 @@ impl App {
                     }
                     Ok(None) => self.st.editor.message = tr("Preset exported").into(),
                     Err(()) => self.st.editor.message = tr("Cannot read or write this preset").into(),
+                }
+                if self.st.tasks_open {
+                    self.st.tasks_open = false;
+                    self.dirty |= topic::APPS;
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -1538,6 +1550,10 @@ impl App {
         if list != self.st.wins {
             self.dirty |= topic::APPS;
             if !self.switch_all.is_empty() {
+                if self.st.tasks_open {
+                    self.st.tasks_open = false;
+                    self.dirty |= topic::APPS;
+                }
                 self.dirty |= topic::VIEW;
                 self.switch_all.retain(|h| list.iter().any(|w| w.hwnd == *h));
                 self.sync_switcher();
@@ -1854,6 +1870,10 @@ impl App {
         if fresh || was {
             self.prepare(&what);
         }
+        if self.st.tasks_open {
+            self.st.tasks_open = false;
+            self.dirty |= topic::APPS;
+        }
         self.dirty |= topic::VIEW;
         if !matches!(what, What::Switcher | What::Keyboard) && !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
@@ -1872,6 +1892,10 @@ impl App {
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
+        if self.st.tasks_open {
+            self.st.tasks_open = false;
+            self.dirty |= topic::APPS;
+        }
         self.dirty |= topic::VIEW;
     }
     /// Have ready what a panel is going to show.
@@ -1934,6 +1958,10 @@ impl App {
                 self.st.drafts.remove(&Field::FindTasks);
                 self.set_field(Some(Field::FindTasks));
                 self.later(Tick::Stats, 0);
+                if !self.st.tasks_open {
+                    self.st.tasks_open = true;
+                    self.dirty |= topic::APPS;
+                }
             }
             What::Settings(page) => {
                 if *page == Page::Widgets {
@@ -1979,6 +2007,10 @@ impl App {
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;
+        if self.st.tasks_open {
+            self.st.tasks_open = false;
+            self.dirty |= topic::APPS;
+        }
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
         let mine = wins::foreground();
@@ -1994,6 +2026,10 @@ impl App {
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
             self.focus = None;
+            if self.st.tasks_open {
+                self.st.tasks_open = false;
+                self.dirty |= topic::APPS;
+            }
             self.dirty |= topic::VIEW;
         }
     }
@@ -2003,6 +2039,10 @@ impl App {
         self.cancel(Tick::Tip);
         self.focus = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
+        if self.st.tasks_open {
+            self.st.tasks_open = false;
+            self.dirty |= topic::APPS;
+        }
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
@@ -2548,6 +2588,10 @@ impl App {
         }
         if self.st.editor.failed == ok {
             self.st.editor.failed = !ok;
+            if self.st.tasks_open {
+                self.st.tasks_open = false;
+                self.dirty |= topic::APPS;
+            }
             self.dirty |= topic::VIEW;
         }
         if !ok {

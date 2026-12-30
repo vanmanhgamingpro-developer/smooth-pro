@@ -489,6 +489,7 @@ pub struct State {
     pub tasks_tab: u8,
     pub tasks_perf: u8,
     pub tasks_selected: u32,
+    pub tasks_open: bool,
     pub tasks_offset: (f32, f32),
     pub sys_info: os::stats::SystemInfo,
     pub startup: Vec<os::stats::StartupItem>,
@@ -613,6 +614,7 @@ impl State {
             tasks_tab: 0,
             tasks_perf: 0,
             tasks_selected: 0,
+            tasks_open: false,
             tasks_offset: (0.0, 0.0),
             sys_info: Default::default(),
             startup: vec![],
@@ -777,6 +779,9 @@ impl State {
         Some(id.to_string())
     }
     pub fn app_name(&self, id: &str) -> String {
+        if id == "smooth:tasks" {
+            return smooth_core::i18n::tr("Task Manager").into();
+        }
         if let Some(name) = id.strip_prefix("folder:") {
             return if self.cfg.context.presentation { smooth_core::i18n::tr("Icon folder").into() } else { name.into() };
         }
@@ -829,7 +834,10 @@ impl State {
     }
     /// A folder occupies the first member's position without changing the pin order.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
-        let tasks = self.members_on(monitor);
+        let mut tasks = self.members_on(monitor);
+        if self.tasks_open {
+            tasks.push(Task { id: "smooth:tasks".into(), windows: vec![-1], pinned: false });
+        }
         let folders = &self.cfg.bar.grouping.folders;
         if folders.is_empty() {
             return tasks;

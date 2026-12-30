@@ -82,6 +82,13 @@ impl App {
             Act::App(id) | Act::NewWindow(id) if id.starts_with("folder:") => {
                 self.open_menu(What::Menu(Menu::Folder(id["folder:".len()..].into())), at.monitor, at.x, at.y);
             }
+            Act::App(id) if id == "smooth:tasks" => {
+                if self.panel() == Some(&What::Tasks) {
+                    self.close(false);
+                } else {
+                    self.open(What::Tasks, Some(at.monitor), None);
+                }
+            }
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
