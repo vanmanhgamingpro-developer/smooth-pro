@@ -29,12 +29,14 @@ Truy cập trang **[Releases](https://github.com/vanmanhgamingpro-developer/smoo
   - Hỗ trợ thử nghiệm **Windows 10 x64 từ phiên bản 1909 (build 18363)** cho cả MSI và ứng dụng (`smooth.exe --try` chạy thử bên cạnh Taskbar gốc; tự fallback sang Wallpaper nếu màn hình không dùng được Live glass).
   - Sửa lỗi chồng ngày trong lịch **Home** khi tăng tỉ lệ hiển thị (high DPI) và căn giữa thông báo trên Taskbar nhỏ.
   - Sửa icon Edge và chỉ hiện nhãn profile khi có định danh cụ thể.
-- **Task Manager tích hợp:**
+- **Task Manager & Cài đặt tích hợp:**
+  - Kéo thanh tiêu đề để di chuyển cả cửa sổ **Task Manager** lẫn **Cài đặt (Settings)** tự do và chuyển qua lại giữa nhiều màn hình.
   - Sửa lỗi mất icon Task Manager dưới thanh tác vụ khi đang mở; sửa lỗi tự tắt khi click ra ngoài/chuột phải taskbar (chỉ đóng khi bấm `X`).
   - Bổ sung nút **`-` (Thu nhỏ xuống taskbar)**, **`□` / `❐` (Phóng to vừa khít màn hình / Thu về)** kế bên nút `X`, kéo viền/góc để phóng to thu nhỏ, đổi con trỏ chuột thành mũi tên kích thước khi rê vào cạnh/góc, và kéo chuyển qua lại giữa nhiều màn hình tự căn vừa khít màn hình lớn/nhỏ.
   - Sửa lỗi hiển thị xuyên 2 màn hình khi kéo cửa sổ Task Manager qua giữa hai màn hình, và tự động thu nhỏ ẩn đi khi có cửa sổ ứng dụng khác được chọn đè lên.
   - Sửa hiển thị **đầy đủ card mạng** (bao gồm `Ethernet` vật lý và `VMware VMnet1`, `VMnet8`) và loại bỏ các adapter ảo ẩn `Local Area Connection*`.
   - Bố cục cột trái Hiệu năng gọn gàng không cắt số `%` / nhiệt độ / tốc độ `↑ ↓`, bôi xanh dòng mô tả chi tiết đồng bộ với số `%`.
+- **Start Menu (Gần đây):** Thêm nút **Xóa tất cả** cùng hàng với tiêu đề **Gần đây** và mục **Xóa khỏi danh sách** khi chuột phải vào từng tệp (chỉ gỡ hiển thị khỏi danh sách, không xóa file gốc trên máy).
 - **Phím Windows & Game/App quyền Administrator:** Tắt mặc định `games.step_aside = false` và bổ sung bắt `StartMenuExperienceHost` khi ứng dụng elevated chặn hook bàn phím, tránh nhảy ra Start Menu gốc.
 - **An toàn bộ nhớ & Tài nguyên Win32:** Sửa lỗi căn chỉnh bộ nhớ (`Vec<u64>` / `Vec<u32>`) và kiểm tra giới hạn slice trong `stats.rs`, kiểm tra con trỏ & giới hạn kích thước tải trong `web.rs`, giải phóng `HBITMAP` / `HGLOBAL` ở nhánh lỗi trong `clipboard.rs`, và xử lý trùng lặp khóa dịch `vi.txt` / `pl.txt`.
 
