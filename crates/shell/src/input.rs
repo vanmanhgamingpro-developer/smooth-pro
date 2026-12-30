@@ -266,6 +266,7 @@ impl App {
             Grab::Window | Grab::Desktop => {}
             Grab::Sheet { win, start_x, start_y, orig } if *win == h => {
                 let Some(n) = self.index(h) else { return };
+                let is_settings = matches!(self.panel(), Some(What::Settings(_)));
                 let (px, py) = util::cursor();
                 let target_mon = util::monitor_at(px, py);
                 if target_mon != self.screens[n].m.id {
@@ -279,10 +280,18 @@ impl App {
                         }
                         self.st.monitor = target_mon;
                         let ctx = self.screens[tn].ctx;
-                        let (tw, th) = crate::views::widgets::tasks_size(&self.st, ctx);
-                        let mid = crate::layout::middle(ctx, (tw, th));
-                        let new_orig = ((nx - grab_dx - mid.x).clamp(-tw + 140.0 - mid.x, ctx.w - 140.0 - mid.x), (ny - grab_dy - mid.y).clamp(8.0 - mid.y, (ctx.h - 64.0).max(8.0) - mid.y));
-                        self.st.tasks_offset = new_orig;
+                        let sz = if is_settings {
+                            (crate::views::settings::W.min(ctx.w - 24.0), crate::views::settings::H.min(ctx.h - 90.0))
+                        } else {
+                            crate::views::widgets::tasks_size(&self.st, ctx)
+                        };
+                        let mid = crate::layout::middle(ctx, sz);
+                        let new_orig = ((nx - grab_dx - mid.x).clamp(-sz.0 + 140.0 - mid.x, ctx.w - 140.0 - mid.x), (ny - grab_dy - mid.y).clamp(8.0 - mid.y, (ctx.h - 64.0).max(8.0) - mid.y));
+                        if is_settings {
+                            self.st.settings_offset = new_orig;
+                        } else {
+                            self.st.tasks_offset = new_orig;
+                        }
                         self.grab = Grab::Sheet { win: new_win, start_x: nx, start_y: ny, orig: new_orig };
                         win::capture(Some(new_win));
                         win::focus(new_win);
@@ -290,7 +299,12 @@ impl App {
                         return;
                     }
                 }
-                self.st.tasks_offset = (orig.0 + x - *start_x, orig.1 + y - *start_y);
+                let next_offset = (orig.0 + x - *start_x, orig.1 + y - *start_y);
+                if is_settings {
+                    self.st.settings_offset = next_offset;
+                } else {
+                    self.st.tasks_offset = next_offset;
+                }
                 self.dirty |= topic::VIEW;
             }
             Grab::SheetResize { win, left, right, top, bottom, start_x, start_y, orig_rect, orig_ctx } if *win == h => {
@@ -640,12 +654,17 @@ impl App {
             }
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
-            if slot == Slot::Sheet && button == Button::Left && self.panel() == Some(&What::Tasks) && !self.st.tasks_maximized {
+            if slot == Slot::Sheet && button == Button::Left {
                 if let Some(s) = self.screens[n].surface(Slot::Sheet) {
-                    if y <= s.rect.y + 48.0 {
+                    if self.panel() == Some(&What::Tasks) && !self.st.tasks_maximized && y <= s.rect.y + 48.0 {
                         win::capture(Some(h));
                         self.st.tasks_dragging = true;
                         self.grab = Grab::Sheet { win: h, start_x: x, start_y: y, orig: self.st.tasks_offset };
+                        return;
+                    } else if matches!(self.panel(), Some(What::Settings(_))) && y <= s.rect.y + 58.0 {
+                        win::capture(Some(h));
+                        self.st.settings_dragging = true;
+                        self.grab = Grab::Sheet { win: h, start_x: x, start_y: y, orig: self.st.settings_offset };
                         return;
                     }
                 }
@@ -890,6 +909,7 @@ impl App {
             Grab::Text(..) => {}
             Grab::Sheet { .. } | Grab::SheetResize { .. } => {
                 self.st.tasks_dragging = false;
+                self.st.settings_dragging = false;
             }
         }
     }

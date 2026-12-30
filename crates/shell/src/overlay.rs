@@ -491,6 +491,9 @@ impl Overlay {
                             r.x = (r.x + st.tasks_offset.0).clamp(-r.w + 140.0, cx.ctx.w - 140.0);
                             r.y = (r.y + st.tasks_offset.1).clamp(8.0, (cx.ctx.h - 64.0).max(8.0));
                         }
+                    } else if matches!(w, What::Settings(_)) {
+                        r.x = (r.x + st.settings_offset.0).clamp(-r.w + 140.0, cx.ctx.w - 140.0);
+                        r.y = (r.y + st.settings_offset.1).clamp(8.0, (cx.ctx.h - 64.0).max(8.0));
                     }
                     r
                 }
@@ -508,7 +511,7 @@ impl Overlay {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
-                    let immediate = jump || st.tasks_dragging && matches!(p.what, What::Tasks);
+                    let immediate = jump || (st.tasks_dragging && matches!(p.what, What::Tasks)) || (st.settings_dragging && matches!(p.what, What::Settings(_)));
                     let anim = if immediate {
                         None
                     } else if matches!(p.what, What::Tasks) && s.rect != r {
