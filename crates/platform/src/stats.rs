@@ -70,7 +70,7 @@ pub struct Sampler {
     drives: std::collections::HashMap<u32, DriveSnap>,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
-    gpu_nodes: std::collections::HashMap<String, (Vec<u64>, Instant)>,
+    gpu_pdh: Option<PdhGpu>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -113,7 +113,7 @@ impl Sampler {
         let mut disks = disks();
         self.activity(&mut disks);
         let perf = perf_counters(m.ullTotalPhys);
-        let gpus = sample_gpus(&mut self.gpu_nodes);
+        let gpus = sample_gpus(&mut self.gpu_pdh);
         Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up, perf, gpus }
     }
 
@@ -600,18 +600,80 @@ fn scan_gpus(locs: &std::collections::HashMap<String, String>) -> Vec<GpuInfo> {
     gpus
 }
 
-#[repr(C)]
-struct D3dkmtQueryStatistics {
-    kind: u32,
-    adapter_luid: LUID,
-    h_process: *mut core::ffi::c_void,
-    result: [u8; 776],
-    input: [u32; 4],
+#[link(name = "pdh")]
+extern "system" {
+    fn PdhOpenQueryW(data_source: PCWSTR, user_data: usize, query: *mut isize) -> i32;
+    fn PdhCloseQuery(query: isize) -> i32;
+    fn PdhAddEnglishCounterW(query: isize, path: PCWSTR, user_data: usize, counter: *mut isize) -> i32;
+    fn PdhCollectQueryData(query: isize) -> i32;
+    fn PdhGetFormattedCounterArrayW(counter: isize, format: u32, buf_size: *mut u32, item_count: *mut u32, item_buf: *mut u8) -> i32;
 }
 
-#[link(name = "gdi32")]
-extern "system" {
-    fn D3DKMTQueryStatistics(stats: *mut D3dkmtQueryStatistics) -> i32;
+#[repr(C)]
+struct PdhFmtCounterItemW {
+    name: PWSTR,
+    status: u32,
+    val: u64,
+}
+
+struct PdhGpu {
+    query: isize,
+    eng: isize,
+    ded: isize,
+    shared: isize,
+}
+
+impl PdhGpu {
+    fn open() -> Option<Self> {
+        let (mut query, mut eng, mut ded, mut shared) = (0, 0, 0, 0);
+        unsafe {
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+                return None;
+            }
+            let ok = PdhAddEnglishCounterW(query, w!(r"\GPU Engine(*)\Utilization Percentage"), 0, &mut eng) == 0
+                && PdhAddEnglishCounterW(query, w!(r"\GPU Adapter Memory(*)\Dedicated Usage"), 0, &mut ded) == 0
+                && PdhAddEnglishCounterW(query, w!(r"\GPU Adapter Memory(*)\Shared Usage"), 0, &mut shared) == 0;
+            if !ok {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+            let _ = PdhCollectQueryData(query);
+        }
+        Some(Self { query, eng, ded, shared })
+    }
+}
+
+impl Drop for PdhGpu {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PdhCloseQuery(self.query);
+        }
+    }
+}
+
+fn pdh_read_array(counter: isize, format: u32, mut on_item: impl FnMut(&str, u64)) {
+    let (mut sz, mut cnt) = (0u32, 0u32);
+    let _ = unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut sz, &mut cnt, std::ptr::null_mut()) };
+    if sz == 0 {
+        return;
+    }
+    let mut buf = vec![0u8; sz as usize];
+    if unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut sz, &mut cnt, buf.as_mut_ptr()) } != 0 {
+        return;
+    }
+    let items = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const PdhFmtCounterItemW, cnt as usize) };
+    for it in items {
+        if it.status == 0 && !it.name.is_null() {
+            let name = unsafe { it.name.to_string() }.unwrap_or_default();
+            on_item(&name, it.val);
+        }
+    }
+}
+
+fn parse_luid_low(instance: &str) -> Option<u32> {
+    let parts: Vec<&str> = instance.split('_').collect();
+    let i = parts.iter().position(|&p| p == "luid")?;
+    u32::from_str_radix(parts.get(i + 2)?.trim_start_matches("0x"), 16).ok()
 }
 
 fn nvml_temp() -> Option<u32> {
@@ -644,71 +706,51 @@ fn nvml_temp() -> Option<u32> {
     }
 }
 
-fn gpu_engine_map() -> &'static std::collections::HashMap<u32, std::collections::HashMap<u32, u8>> {
-    use std::sync::OnceLock;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    static MAP: OnceLock<std::collections::HashMap<u32, std::collections::HashMap<u32, u8>>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut out: std::collections::HashMap<u32, std::collections::HashMap<u32, u8>> = std::collections::HashMap::new();
-        type ExpandFn = unsafe extern "system" fn(PCWSTR, PCWSTR, PWSTR, *mut u32, u32) -> i32;
-        let Ok(lib) = (unsafe { LoadLibraryW(w!("pdh.dll")) }) else { return out };
-        let Some(addr) = (unsafe { GetProcAddress(lib, s!("PdhExpandWildCardPathW")) }) else { return out };
-        let expand: ExpandFn = unsafe { std::mem::transmute(addr) };
-        let pattern = w!(r"\GPU Engine(*)\Utilization Percentage");
-        let mut sz = 0u32;
-        unsafe { expand(PCWSTR::null(), pattern, PWSTR::null(), &mut sz, 0) };
-        if sz == 0 {
-            return out;
-        }
-        let mut buf = vec![0u16; sz as usize];
-        if unsafe { expand(PCWSTR::null(), pattern, PWSTR(buf.as_mut_ptr()), &mut sz, 0) } != 0 {
-            return out;
-        }
-        let text = String::from_utf16_lossy(&buf[..sz as usize]);
-        for path in text.split('\0') {
-            if let Some(inner) = path.split('(').nth(1).and_then(|s| s.split(')').next()) {
-                let mut luid_low = None;
-                let mut eng_id = None;
-                let mut eng_type = None;
-                let parts: Vec<&str> = inner.split('_').collect();
-                let mut idx = 0;
-                while idx < parts.len() {
-                    if parts[idx] == "luid" && idx + 2 < parts.len() {
-                        luid_low = u32::from_str_radix(parts[idx + 2].trim_start_matches("0x"), 16).ok();
-                        idx += 3;
-                    } else if parts[idx] == "eng" && idx + 1 < parts.len() {
-                        eng_id = parts[idx + 1].parse::<u32>().ok();
-                        idx += 2;
-                    } else if parts[idx] == "engtype" && idx + 1 < parts.len() {
-                        eng_type = match parts[idx + 1] {
-                            "3D" => Some(0u8),
-                            "Copy" => Some(1u8),
-                            "VideoDecode" => Some(2u8),
-                            "VideoEncode" => Some(3u8),
-                            "VideoProcessing" => Some(4u8),
-                            _ => None,
-                        };
-                        idx += 2;
-                    } else {
-                        idx += 1;
-                    }
-                }
-                if let (Some(luid), Some(eid), Some(et)) = (luid_low, eng_id, eng_type) {
-                    out.entry(luid).or_default().insert(eid, et);
-                }
-            }
-        }
-        out
-    })
-}
-
-fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>) -> Vec<GpuLive> {
+fn sample_gpus(pdh_slot: &mut Option<PdhGpu>) -> Vec<GpuLive> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
     let mut out = Vec::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
-    let mut i = 0u32;
+    if pdh_slot.is_none() {
+        *pdh_slot = PdhGpu::open();
+    }
+    let mut eng_by_luid: std::collections::HashMap<u32, [f32; 5]> = std::collections::HashMap::new();
+    let mut mem_by_luid: std::collections::HashMap<u32, (u64, u64)> = std::collections::HashMap::new();
+    if let Some(pdh) = pdh_slot.as_ref() {
+        if unsafe { PdhCollectQueryData(pdh.query) } == 0 {
+            const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+            const PDH_FMT_LARGE: u32 = 0x0000_0400;
+            pdh_read_array(pdh.eng, PDH_FMT_DOUBLE, |name, bits| {
+                let pct = f64::from_bits(bits) as f32;
+                if pct <= 0.0 {
+                    return;
+                }
+                let Some(luid) = parse_luid_low(name) else { return };
+                let Some(et) = name.split("engtype_").nth(1) else { return };
+                let slot = eng_by_luid.entry(luid).or_default();
+                let idx = match et {
+                    "3D" => 0,
+                    "Copy" => 1,
+                    "VideoDecode" => 2,
+                    "VideoEncode" => 3,
+                    "VideoProcessing" => 4,
+                    _ => return,
+                };
+                slot[idx] = (slot[idx] + pct / 100.0).clamp(0.0, 1.0);
+            });
+            pdh_read_array(pdh.ded, PDH_FMT_LARGE, |name, val| {
+                if let Some(luid) = parse_luid_low(name) {
+                    mem_by_luid.entry(luid).or_default().0 = val;
+                }
+            });
+            pdh_read_array(pdh.shared, PDH_FMT_LARGE, |name, val| {
+                if let Some(luid) = parse_luid_low(name) {
+                    mem_by_luid.entry(luid).or_default().1 = val;
+                }
+            });
+        }
+    }
     let nv_temp = nvml_temp();
-    let eng_map = gpu_engine_map();
+    let mut i = 0u32;
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
         i += 1;
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
@@ -719,58 +761,10 @@ fn sample_gpus(prev: &mut std::collections::HashMap<String, (Vec<u64>, Instant)>
         if name.is_empty() || out.iter().any(|g: &GpuLive| g.name == name) {
             continue;
         }
-        let mut qs = D3dkmtQueryStatistics { kind: 0, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [0; 4] };
-        let mut seg_count = 0u32;
-        let mut node_count = 0u32;
-        if unsafe { D3DKMTQueryStatistics(&mut qs) } == 0 {
-            seg_count = u32::from_le_bytes(qs.result[0..4].try_into().unwrap_or([0; 4])).min(64);
-            node_count = u32::from_le_bytes(qs.result[4..8].try_into().unwrap_or([0; 4])).min(64);
-        }
-        let adapter_nodes = eng_map.get(&desc.AdapterLuid.LowPart);
-        if let Some(m) = adapter_nodes {
-            if let Some(&max_id) = m.keys().max() {
-                node_count = node_count.max(max_id + 1).min(64);
-            }
-        }
-        let (mut dedicated_used, mut shared_used) = (0u64, 0u64);
-        for seg in 0..seg_count {
-            let mut sq = D3dkmtQueryStatistics { kind: 3, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [seg, 0, 0, 0] };
-            if unsafe { D3DKMTQueryStatistics(&mut sq) } == 0 {
-                let committed = u64::from_le_bytes(sq.result[8..16].try_into().unwrap_or([0; 8]));
-                let aperture = u32::from_le_bytes(sq.result[40..44].try_into().unwrap_or([0; 4]));
-                if aperture == 0 {
-                    dedicated_used = dedicated_used.saturating_add(committed);
-                } else {
-                    shared_used = shared_used.saturating_add(committed);
-                }
-            }
-        }
-        let mut running_times = Vec::with_capacity(node_count as usize);
-        for node in 0..node_count {
-            let mut nq = D3dkmtQueryStatistics { kind: 5, adapter_luid: desc.AdapterLuid, h_process: std::ptr::null_mut(), result: [0; 776], input: [node, 0, 0, 0] };
-            let rt = if unsafe { D3DKMTQueryStatistics(&mut nq) } == 0 { i64::from_le_bytes(nq.result[0..8].try_into().unwrap_or([0; 8])).max(0) as u64 } else { 0 };
-            running_times.push(rt);
-        }
-        let now = Instant::now();
-        let (mut eng_3d, mut eng_copy, mut eng_decode, mut eng_encode, mut eng_vproc) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
-        if let Some((old, was)) = prev.get(&name) {
-            let dt_100ns = now.duration_since(*was).as_secs_f64() * 10_000_000.0;
-            if dt_100ns > 1.0 {
-                for (node_idx, (n_now, n_old)) in running_times.iter().zip(old.iter()).enumerate() {
-                    let frac = ((n_now.saturating_sub(*n_old) as f64 / dt_100ns) as f32).clamp(0.0, 1.0);
-                    match adapter_nodes.and_then(|m| m.get(&(node_idx as u32)).copied()) {
-                        Some(0) => eng_3d = eng_3d.max(frac),
-                        Some(1) => eng_copy = eng_copy.max(frac),
-                        Some(2) => eng_decode = eng_decode.max(frac),
-                        Some(3) => eng_encode = eng_encode.max(frac),
-                        Some(4) => eng_vproc = eng_vproc.max(frac),
-                        _ => eng_3d = eng_3d.max(frac),
-                    }
-                }
-            }
-        }
+        let luid = desc.AdapterLuid.LowPart;
+        let [eng_3d, eng_copy, eng_decode, eng_encode, eng_vproc] = eng_by_luid.get(&luid).copied().unwrap_or_default();
+        let (dedicated_used, shared_used) = mem_by_luid.get(&luid).copied().unwrap_or_default();
         let util = eng_3d.max(eng_copy).max(eng_decode).max(eng_encode).max(eng_vproc);
-        prev.insert(name.clone(), (running_times, now));
         let temp_c = if name.to_ascii_lowercase().contains("nvidia") { nv_temp } else { None };
         out.push(GpuLive { name, util, eng_3d, eng_copy, eng_decode, eng_encode, eng_vproc, temp_c, dedicated_used, shared_used });
     }
