@@ -116,6 +116,8 @@ impl Side {
 #[derive(Default, Clone)]
 pub struct Shown {
     pub panel: Option<Panel>,
+    /// Physical desktop rectangle (x, y, w, h) when Task Manager spans across monitors.
+    pub tasks_rect: Option<(i32, i32, i32, i32)>,
     pub menu: Option<Panel>,
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
@@ -454,11 +456,26 @@ impl Overlay {
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
+        let sheet_panel = if panel.as_ref().is_some_and(|p| in_the_middle(&p.what)) {
+            floating(&panel, true)
+        } else if grown.is_none() && shown.panel.as_ref().is_some_and(|p| p.what == What::Tasks) {
+            shown.tasks_rect.and_then(|(px, py, pw, ph)| {
+                let intersects = px < self.m.x + self.m.w && px + pw > self.m.x && py < self.m.y + self.m.h && py + ph > self.m.y;
+                intersects.then(|| Panel { what: What::Tasks, monitor: self.m.id, from: rect(0.0, 0.0, 0.0, 0.0) })
+            })
+        } else {
+            None
+        };
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.zoom_on()).map(|i| i.1);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
                 w if in_the_middle(w) => {
+                    if matches!(w, What::Tasks) {
+                        if let Some((px, py, pw, ph)) = shown.tasks_rect {
+                            return rect((px - self.m.x) as f32 / self.scale, (py - self.m.y) as f32 / self.scale, pw as f32 / self.scale, ph as f32 / self.scale);
+                        }
+                    }
                     let mut r = layout::middle(cx.ctx, s);
                     if matches!(w, What::Tasks) {
                         if st.tasks_maximized {
@@ -484,7 +501,7 @@ impl Overlay {
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
-        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
+        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, sheet_panel, (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {

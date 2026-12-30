@@ -490,7 +490,25 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
+        let resize_kind = at.filter(|_| self.panel() == Some(&What::Tasks) && !self.st.tasks_maximized).and_then(|(px, py)| {
+            let s = self.screens[n].surface(Slot::Sheet)?;
+            const EDGE: f32 = 12.0;
+            if !s.rect.inset(-2.0, -2.0).contains(px, py) {
+                return None;
+            }
+            let l = px <= s.rect.x + EDGE;
+            let r = px >= s.rect.right() - EDGE;
+            let t = py <= s.rect.y + EDGE;
+            let b = py >= s.rect.bottom() - EDGE;
+            match (l, r, t, b) {
+                (true, _, true, _) | (_, true, _, true) => Some(4),
+                (_, true, true, _) | (true, _, _, true) => Some(5),
+                (true, _, _, _) | (_, true, _, _) => Some(3),
+                (_, _, true, _) | (_, _, _, true) => Some(2),
+                _ => None,
+            }
+        });
+        win::set_cursor(resize_kind.unwrap_or(if spot.as_ref().is_some_and(|s| s.role == Role::Field) { 1 } else { 0 }));
         // Pointing chooses in the switcher only after the cursor has moved.
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
             let hovered = spot.as_ref().filter(|_| matches!(hit, Some((_, Slot::Sheet, _)))).and_then(|s| window_target(&s.act));

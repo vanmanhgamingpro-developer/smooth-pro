@@ -477,6 +477,14 @@ impl App {
         if self.panel() == Some(&What::Settings(Page::Diagnostics)) {
             self.read_reservations();
         }
+        self.shown.tasks_rect = self.shown.panel.as_ref().filter(|p| p.what == What::Tasks && !self.st.tasks_maximized).and_then(|p| {
+            let s = self.screen(p.monitor)?;
+            let sz = crate::views::widgets::tasks_size(&self.st, s.ctx);
+            let mut r = crate::layout::middle(s.ctx, sz);
+            r.x = (r.x + self.st.tasks_offset.0).clamp(-r.w + 140.0, s.ctx.w - 140.0);
+            r.y = (r.y + self.st.tasks_offset.1).clamp(8.0, (s.ctx.h - 64.0).max(8.0));
+            Some((s.m.x + (r.x * s.scale).round() as i32, s.m.y + (r.y * s.scale).round() as i32, (r.w * s.scale).round() as i32, (r.h * s.scale).round() as i32))
+        });
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -853,6 +861,7 @@ impl App {
                     self.close(false);
                 } else if !on {
                     self.close_menu();
+                    self.yield_tasks_to_foreground();
                 }
             }
             Ev::Shell(code, h) => self.shell(code, h),
@@ -1103,6 +1112,7 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                self.yield_tasks_to_foreground();
                 if self.st.cfg.general.win_key && !self.game && self.panel() != Some(&What::Start) {
                     if let Some(mon) = wins::foreground_start_menu() {
                         keys::escape();
@@ -1899,6 +1909,33 @@ impl App {
     }
 
     // Panels.
+
+    fn yield_tasks_to_foreground(&mut self) {
+        if self.panel() != Some(&What::Tasks) || self.st.tasks_dragging {
+            return;
+        }
+        let fg = wins::foreground();
+        if fg == 0 || self.screens.iter().any(|s| s.input == fg || s.show == fg) {
+            return;
+        }
+        let Some(p) = self.shown.panel.as_ref() else { return };
+        let overlaps = self.screens.iter().any(|s| {
+            let Some(sheet) = s.surface(crate::overlay::Slot::Sheet) else { return false };
+            let r = sheet.rect;
+            let l = s.m.x + (r.x * s.scale).round() as i32;
+            let t = s.m.y + (r.y * s.scale).round() as i32;
+            let area = (l, t, l + (r.w * s.scale).round() as i32, t + (r.h * s.scale).round() as i32);
+            wins::reaches(fg, s.m.id, area) || wins::fullscreen(fg) == Some(s.m.id)
+        }) || self.screen(p.monitor).is_none();
+        if overlaps {
+            self.st.tasks_minimizing = true;
+            self.shown.panel = None;
+            self.shown.tip = None;
+            self.set_field(None);
+            self.focus = None;
+            self.dirty |= topic::VIEW;
+        }
+    }
 
     pub fn panel(&self) -> Option<&What> {
         self.shown.panel.as_ref().map(|p| &p.what)

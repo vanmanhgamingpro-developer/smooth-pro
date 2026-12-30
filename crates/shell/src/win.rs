@@ -109,7 +109,7 @@ pub struct PanArea {
 
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
-    static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static CURSOR: Cell<u8> = const { Cell::new(0) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -209,11 +209,21 @@ pub fn next() -> Option<Ev> {
     }
     e
 }
-/// The pointer over text: a text cursor.
-pub fn text_cursor(on: bool) {
-    if TEXT_CURSOR.replace(on) != on {
+fn cursor_id(kind: u8) -> PCWSTR {
+    match kind {
+        1 => IDC_IBEAM,
+        2 => IDC_SIZENS,
+        3 => IDC_SIZEWE,
+        4 => IDC_SIZENWSE,
+        5 => IDC_SIZENESW,
+        _ => IDC_ARROW,
+    }
+}
+/// Set pointer cursor: 0 = arrow, 1 = text I-beam, 2 = NS, 3 = WE, 4 = NWSE, 5 = NESW.
+pub fn set_cursor(kind: u8) {
+    if CURSOR.replace(kind) != kind {
         unsafe {
-            if let Ok(c) = LoadCursorW(None, if on { IDC_IBEAM } else { IDC_ARROW }) {
+            if let Ok(c) = LoadCursorW(None, cursor_id(kind)) {
                 SetCursor(Some(c));
             }
         }
@@ -279,7 +289,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Pan(me, pan));
             }
             WM_SETCURSOR => {
-                if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
+                if let Ok(c) = LoadCursorW(None, cursor_id(CURSOR.get())) {
                     SetCursor(Some(c));
                 }
                 return LRESULT(1);
