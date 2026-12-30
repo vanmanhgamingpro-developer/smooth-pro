@@ -56,7 +56,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| !matches!(p, What::Tasks) && grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -83,11 +83,7 @@ impl App {
                 self.open_menu(What::Menu(Menu::Folder(id["folder:".len()..].into())), at.monitor, at.x, at.y);
             }
             Act::App(id) if id == "smooth:tasks" => {
-                if self.panel() == Some(&What::Tasks) {
-                    self.close(false);
-                } else {
-                    self.open(What::Tasks, Some(at.monitor), None);
-                }
+                self.open(What::Tasks, Some(at.monitor), None);
             }
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),

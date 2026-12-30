@@ -1870,8 +1870,9 @@ impl App {
         if fresh || was {
             self.prepare(&what);
         }
-        if self.st.tasks_open {
-            self.st.tasks_open = false;
+        let now_tasks = matches!(what, What::Tasks);
+        if self.st.tasks_open != now_tasks {
+            self.st.tasks_open = now_tasks;
             self.dirty |= topic::APPS;
         }
         self.dirty |= topic::VIEW;
