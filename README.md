@@ -27,7 +27,8 @@ Truy cập trang **[Releases](https://github.com/vanmanhgamingpro-developer/smoo
 ### 2. Các lỗi đã khắc phục
 - **Task Manager tích hợp:**
   - Sửa lỗi mất icon Task Manager dưới thanh tác vụ khi đang mở; sửa lỗi tự tắt khi click ra ngoài/chuột phải taskbar (chỉ đóng khi bấm `X`).
-  - Bổ sung nút **`-` (Thu nhỏ xuống taskbar)**, **`□` / `❐` (Phóng to vừa khít màn hình / Thu về)** kế bên nút `X`, kéo viền/góc để phóng to thu nhỏ, và kéo chuyển qua lại giữa nhiều màn hình tự căn vừa khít màn hình lớn/nhỏ.
+  - Bổ sung nút **`-` (Thu nhỏ xuống taskbar)**, **`□` / `❐` (Phóng to vừa khít màn hình / Thu về)** kế bên nút `X`, kéo viền/góc để phóng to thu nhỏ, đổi con trỏ chuột thành mũi tên kích thước khi rê vào cạnh/góc, và kéo chuyển qua lại giữa nhiều màn hình tự căn vừa khít màn hình lớn/nhỏ.
+  - Sửa lỗi hiển thị xuyên 2 màn hình khi kéo cửa sổ Task Manager qua giữa hai màn hình, và tự động thu nhỏ ẩn đi khi có cửa sổ ứng dụng khác được chọn đè lên.
   - Sửa hiển thị **đầy đủ card mạng** (bao gồm `Ethernet` vật lý và `VMware VMnet1`, `VMnet8`) và loại bỏ các adapter ảo ẩn `Local Area Connection*`.
   - Bố cục cột trái Hiệu năng gọn gàng không cắt số `%` / nhiệt độ / tốc độ `↑ ↓`, bôi xanh dòng mô tả chi tiết đồng bộ với số `%`.
 - **Phím Windows & Game/App quyền Administrator:** Tắt mặc định `games.step_aside = false` và bổ sung bắt `StartMenuExperienceHost` khi ứng dụng elevated chặn hook bàn phím, tránh nhảy ra Start Menu gốc.
