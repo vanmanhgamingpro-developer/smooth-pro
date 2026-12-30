@@ -348,9 +348,9 @@ forget_days = 0
 [ai]
 t3 = true
 codex = true
-antigravity = true
+antigravity = false
 antigravity_group = ""
-sources = ['C:\Users\vanmanhgaming\.gemini\antigravity\scratch\9router-limits\limits.json']
+sources = []
 number = "fullest"
 count = "left"
 detail = "logos"
@@ -360,6 +360,5 @@ openai = "normal"
 warn = true
 
 [ai.accounts]
-'C:\Users\vanmanhgaming\.gemini\antigravity\scratch\9router-limits\limits.json#9Router' = "bar"
 
 [bluetooth.devices]
