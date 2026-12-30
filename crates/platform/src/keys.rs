@@ -250,8 +250,10 @@ fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
 }
 /// Open the Windows notification centre from the clock's context menu.
 pub fn notifications() {
+    // On Windows 10 the Action Center contains both quick actions and notifications.
+    let key = if crate::util::win11() { VK_N } else { VK_A };
     unsafe {
-        SendInput(&[press(VK_LWIN, false), press(VK_N, false), press(VK_N, true), press(VK_LWIN, true)], size_of::<INPUT>() as i32);
+        SendInput(&[press(VK_LWIN, false), press(key, false), press(key, true), press(VK_LWIN, true)], size_of::<INPUT>() as i32);
     }
 }
 

@@ -56,13 +56,14 @@ struct Body {
     thumb: SpriteVisual,
     area: Rect,
     total: f32,
+    scroll_panel: bool,
     scroll: f32,
     pan: Option<Pan>,
     out: Out,
 }
 
 impl Body {
-    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32) -> Result<Body> {
+    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, scroll_panel: bool) -> Result<Body> {
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -79,7 +80,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, pan: None, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll_panel, scroll: 0.0, pan: None, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -109,7 +110,7 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
-                    views::body(&mut ui, w);
+                    views::body(&mut ui, w, self.scroll_panel);
                     *out = ui.out;
                 })
             })?;
@@ -316,26 +317,39 @@ impl Page {
         self.sprites(cx, &palette)?;
         match self.out.body {
             Some((area, total)) => {
-                if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
+                let resized = self.body.as_ref().is_none_or(|b| b.area != area || b.total != total || b.scroll_panel != self.out.scroll_panel);
+                if swap || resized {
                     let was = self.body.take();
-                    let mut b = Body::new(cx, &self.root, area, total)?;
+                    let mut b = Body::new(cx, &self.root, area, total, self.out.scroll_panel)?;
+                    // A list and a whole panel have different scroll origins. Switching
+                    // tabs within the same panel should leave the tab strip in place.
+                    if let Some(old) = was.as_ref().filter(|old| old.scroll_panel == b.scroll_panel && (!swap || b.scroll_panel)) {
+                        b.scroll = old.scroll.clamp(0.0, b.limit());
+                        b.pan = old.pan;
+                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                    }
                     if swap {
-                        b.scroll = 0.0;
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         if let Some(old) = was {
                             self.retire(cx, old)?;
                         }
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
-                        b.scroll = old.scroll.clamp(0.0, b.limit());
-                        b.pan = old.pan;
-                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
                     b.mark(k, None)?;
                     self.body = Some(b);
                 }
-                self.body.as_mut().unwrap().paint(cx, w, true)?;
+                let b = self.body.as_mut().unwrap();
+                let caret = b.out.caret;
+                b.paint(cx, w, true)?;
+                // Follow the active editor across a layout change, but let the user
+                // scroll away without a clock or player tick pulling them back.
+                if matches!(w, What::Home | What::Calendar) && b.out.caret.is_some() && (resized || caret != b.out.caret) {
+                    if let Some(&(_, r, _)) = b.out.edits.iter().find(|e| Some(e.0) == cx.st.field) {
+                        b.show(cx, w, r)?;
+                    }
+                }
             }
             None => {
                 if let Some(b) = self.body.take() {
@@ -743,10 +757,15 @@ impl Page {
 
     /// Bring what is selected in the scrolled part into view.
     pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
-        match self.body.as_mut().and_then(|b| Some((b.out.ring?.0, b))) {
-            Some((r, b)) => b.show(cx, w, r),
-            None => Ok(()),
+        let Some(b) = self.body.as_mut() else { return Ok(()) };
+        let target = match w {
+            What::Home => views::home::calendar_target(&b.out, b.total, b.area.h),
+            _ => b.out.ring.map(|(r, _)| r),
+        };
+        if let Some(r) = target {
+            return b.show(cx, w, r);
         }
+        Ok(())
     }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {

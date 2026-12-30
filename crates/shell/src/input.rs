@@ -1425,15 +1425,14 @@ impl App {
         if all.is_empty() {
             return;
         }
-        let now = self.focus.filter(|f| f.1 == slot).and_then(|f| all.iter().position(|p| *p == f.2));
+        let now = self.focus.filter(|f| f.1 == slot).and_then(|f| all.iter().position(|p| *p == f.2)).or_else(|| {
+            let field = self.st.field?;
+            all.iter().position(|p| matches!(s.page.spot(*p).map(|s| &s.act), Some(Act::Field(g)) if *g == field))
+        });
         let next = match now {
             Some(i) => (i as isize + by).rem_euclid(all.len() as isize) as usize,
             None if by < 0 => all.len() - 1,
-            // From a field to what comes after it.
-            None => {
-                let field = self.st.field.and_then(|f| all.iter().position(|p| matches!(s.page.spot(*p).map(|s| &s.act), Some(Act::Field(g)) if *g == f)));
-                field.map_or(0, |i| (i + 1) % all.len())
-            }
+            None => 0,
         };
         self.focus_on(n, slot, all[next]);
     }
@@ -1529,11 +1528,21 @@ impl App {
     pub fn check_focus(&mut self) {
         // A list changed under its chrome: a place kept by number would be another control.
         let swapped: Vec<(isize, Slot)> = self.screens.iter_mut().flat_map(|s| s.swapped().into_iter().map(move |slot| (s.input, slot))).collect();
-        if let Some((w, slot, p)) = self.focus.filter(|f| swapped.contains(&(f.0, f.1))) {
-            // The tab that was pressed is still there, and the keyboard goes on from it.
-            let name = self.index(w).and_then(|n| self.screens[n].spot(slot, p)).map(|s| s.0.label.as_str());
-            if name != Some(self.focus_name.as_str()) {
-                self.show_focus(None);
+        if let Some((w, slot, p)) = self.focus {
+            let surface = self.index(w).and_then(|n| self.screens[n].surface(slot));
+            let calendar = surface.is_some_and(|s| matches!(s.what, What::Home | What::Calendar));
+            if calendar || swapped.contains(&(w, slot)) {
+                let page = surface.map(|s| &s.page);
+                if page.and_then(|page| page.spot(p)).is_none_or(|s| s.label != self.focus_name) {
+                    // A month can move between the fixed and scrolling parts of Home.
+                    // Follow its original control, never reuse its index for a different action.
+                    let target = page.filter(|_| calendar).and_then(|page| {
+                        page.order()
+                            .into_iter()
+                            .find(|&place| page.spot(place).is_some_and(|s| s.label == self.focus_name && matches!(s.act, Act::Day(_) | Act::Month | Act::Tab(_) | Act::HomePage(_))))
+                    });
+                    self.show_focus(target.map(|place| (w, slot, place)));
+                }
             }
         }
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {

@@ -17,15 +17,6 @@ pub fn strip(st: &State, ctx: Ctx) -> f32 {
     st.cfg.bar.home_height() + margin + 4.0 + second
 }
 
-/// A detached alert uses its own height without changing the bar under it.
-fn first_row_height(st: &State) -> f32 {
-    if st.home_in_row() {
-        bar::pill_height(st)
-    } else {
-        st.cfg.bar.home_height()
-    }
-}
-
 /// Use excess space between anchored groups. When the row fills up it naturally
 /// returns to the minimum gap. Settings retain the original order within each group.
 fn position(st: &State, bar: &Bar, ctx: Ctx, placed: &mut [Placed<Island>], gap: f32, margin: f32) {
@@ -210,8 +201,7 @@ fn place_islands(st: &State, bar: &Bar, sh: &Shared, ctx: &mut Ctx, grown: Optio
             _ if p.kind == Island::Pill => bar::pill_height(st),
             _ => bar.height(),
         };
-        // A taller Toast stays centred on the normal row. Explicitly opened
-        // panels keep growing away from the screen edge so they remain visible.
+        // Open panels grow away from the screen edge.
         let y = if grown.is_some_and(|(i, _)| i == p.kind) {
             if bottom {
                 line + normal / 2.0 - h
@@ -227,7 +217,7 @@ fn place_islands(st: &State, bar: &Bar, sh: &Shared, ctx: &mut Ctx, grown: Optio
     if !second.is_empty() {
         let mut second = row(&second, ctx.w, st.gap(ctx.monitor));
         position(st, bar, *ctx, &mut second, st.gap(ctx.monitor), margin);
-        let offset = side + first_row_height(st) + st.gap(ctx.monitor);
+        let offset = side + home + st.gap(ctx.monitor);
         let height = bar.height();
         let y = if bottom { ctx.h - offset - height } else { offset };
         output.extend(second.into_iter().map(|p| (p.kind, rect(p.x, y, p.w, height))));
@@ -248,10 +238,10 @@ pub fn rail(st: &State, ctx: Ctx, places: &[(Island, Rect)]) -> (Rect, Vec<f32>)
     (rect(x, y, w, h), lines)
 }
 
-/// Keep the whole row clear, even when a notification makes the pill taller.
+/// Keep the whole row clear, including any wrapped widgets.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.zoom_on() { 16.0 } else { 10.0 };
-    let inset = strip(st, ctx) - 4.0 + (first_row_height(st) - st.cfg.bar.home_height()) + gap;
+    let inset = strip(st, ctx) - 4.0 + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
@@ -552,6 +542,7 @@ mod tests {
         });
         let home = st.cfg.bar.home_height();
         let height = bar::pill_height(&st);
+        assert_eq!(height, home, "an inline alert must fit the row even at zero margin");
         let side = st.margin(ctx.monitor);
         for edge in [Edge::Top, Edge::Bottom] {
             st.cfg.bar.edge = edge;

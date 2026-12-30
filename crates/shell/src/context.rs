@@ -44,11 +44,13 @@ pub struct DisplayInfo {
     pub screen: Monitor,
     pub key: String,
     pub name: String,
+    /// Capability of this overlay, probed again whenever its window is rebuilt.
+    pub live_glass: bool,
 }
 impl DisplayInfo {
     pub fn new(screen: Monitor) -> Self {
         let (key, name) = monitor_identity(&screen);
-        Self { screen, key, name }
+        Self { screen, key, name, live_glass: false }
     }
 }
 

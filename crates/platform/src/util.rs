@@ -149,9 +149,31 @@ pub fn windows_build() -> Option<u32> {
     *BUILD
 }
 
-/// Live host backdrop blur requires Windows 11 (build 22000+).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsVersion {
+    Unknown,
+    Unsupported,
+    Win10,
+    Win11,
+}
+
+impl WindowsVersion {
+    fn from_build(build: Option<u32>) -> Self {
+        match build {
+            Some(22000..) => Self::Win11,
+            Some(18363..) => Self::Win10,
+            Some(_) => Self::Unsupported,
+            None => Self::Unknown,
+        }
+    }
+
+    pub fn current() -> Self {
+        Self::from_build(windows_build())
+    }
+}
+
 pub fn win11() -> bool {
-    windows_build().is_some_and(|b| b >= 22000)
+    WindowsVersion::current() == WindowsVersion::Win11
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
@@ -245,6 +267,34 @@ pub struct Monitor {
     pub scale: f32,
     pub primary: bool,
 }
+
+impl Monitor {
+    /// A display change can invalidate a monitor handle between enumeration and use.
+    pub(crate) fn work_area(&self) -> Option<RECT> {
+        let screen = RECT { left: self.x, top: self.y, right: self.x + self.w, bottom: self.y + self.h };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !unsafe { GetMonitorInfoW(HMONITOR(self.id as _), &mut info) }.as_bool() || info.rcMonitor != screen {
+            return None;
+        }
+        Some(info.rcWork)
+    }
+
+    /// Keep the visual and input windows inside the desktop available beside Explorer.
+    pub fn within_work_area(&self) -> Self {
+        self.clipped(self.work_area())
+    }
+
+    fn clipped(&self, area: Option<RECT>) -> Self {
+        let Some(r) = area else { return self.clone() };
+        let (x, y) = (r.left.max(self.x), r.top.max(self.y));
+        let (right, bottom) = (r.right.min(self.x + self.w), r.bottom.min(self.y + self.h));
+        if right <= x || bottom <= y {
+            return self.clone();
+        }
+        Self { x, y, w: right - x, h: bottom - y, ..self.clone() }
+    }
+}
+
 /// The monitor interface path survives a change of display number or desktop position.
 pub fn monitor_identity(m: &Monitor) -> (String, String) {
     let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
@@ -516,6 +566,39 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_follows_the_work_area_on_each_display_in_physical_pixels() {
+        use super::{Monitor, RECT};
+        let screen = Monitor { id: 1, name: String::new(), x: 0, y: 0, w: 1280, h: 960, scale: 1.0, primary: true };
+        let work = RECT { left: 0, top: 0, right: 1280, bottom: 920 };
+        assert_eq!(screen.clipped(Some(work)), Monitor { h: 920, ..screen.clone() });
+        let other = Monitor { id: 2, name: "Second".into(), x: -1920, y: -360, w: 1920, h: 1080, scale: 1.5, primary: false };
+        let top = RECT { left: -1920, top: -300, right: 0, bottom: 720 };
+        assert_eq!(other.clipped(Some(top)), Monitor { y: -300, h: 1020, ..other.clone() });
+        let side = RECT { left: -1850, top: -360, right: 0, bottom: 720 };
+        assert_eq!(other.clipped(Some(side)), Monitor { x: -1850, w: 1850, ..other.clone() });
+        assert_eq!(other.clipped(Some(work)), other);
+        assert_eq!(screen.clipped(None), screen);
+    }
+
+    #[test]
+    fn windows_build_boundaries() {
+        use super::WindowsVersion::*;
+        for (build, version) in [
+            (None, Unknown),
+            (Some(17763), Unsupported),
+            (Some(18362), Unsupported),
+            (Some(18363), Win10),
+            (Some(19041), Win10),
+            (Some(19045), Win10),
+            (Some(21999), Win10),
+            (Some(22000), Win11),
+            (Some(26100), Win11),
+        ] {
+            assert_eq!(super::WindowsVersion::from_build(build), version);
+        }
+    }
+
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

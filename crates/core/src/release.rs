@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "100dayvibecoding/smooth-pro";
+pub const REPO: &str = "vanmanhgamingpro-developer/smooth-pro";
 /// The file of a release that is the program.
 const FILE: &str = "smooth.exe";
 /// Nothing this program has a reason to be bigger than.
@@ -240,12 +240,12 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/100dayvibecoding/smooth-pro/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/vanmanhgamingpro-developer/smooth-pro/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "smooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/100dayvibecoding/smooth-pro/releases/assets/1",
-                "browser_download_url": "https://github.com/100dayvibecoding/smooth-pro/releases/download/v0.3.0/smooth.exe",
+                "url": "https://api.github.com/repos/vanmanhgamingpro-developer/smooth-pro/releases/assets/1",
+                "browser_download_url": "https://github.com/vanmanhgamingpro-developer/smooth-pro/releases/download/v0.3.0/smooth.exe",
             }],
         });
         change(&mut v);

@@ -18,27 +18,44 @@ struct Button {
     element: IUIAutomationElement,
 }
 
+fn tray_control(classic: bool, kind: UIA_CONTROLTYPE_ID) -> bool {
+    // The Win32 toolbar provider can report ordinary push buttons as menu items.
+    kind == UIA_ButtonControlTypeId || classic && kind == UIA_MenuItemControlTypeId
+}
+
 fn buttons() -> Result<Vec<Button>> {
     unsafe {
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        let condition = client.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("NotifyItemIcon"))?;
-        let overflow = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok().filter(|h| wins::is_shell(wins::pid(*h)));
-        let mut buttons = Vec::new();
-        for host in overflow.into_iter().chain(taskbar::explorer_bars().into_iter().take(1)) {
+        let bar = taskbar::explorer_bars().into_iter().next();
+        let classic = util::WindowsVersion::current() == util::WindowsVersion::Win10;
+        let (hosts, class, scope, condition) = if classic {
+            // The classic tray exposes its button order on two toolbars. Restrict the search to
+            // the pager so Start, the clock and task buttons never become notification icons.
+            let overflow = FindWindowW(w!("NotifyIconOverflowWindow"), None).ok();
+            let tray = bar.and_then(|h| FindWindowExW(Some(h), None, w!("TrayNotifyWnd"), None).ok());
+            let pager = tray.and_then(|h| FindWindowExW(Some(h), None, w!("SysPager"), None).ok());
+            ([overflow, pager], w!("ToolbarWindow32"), TreeScope_Children, client.CreateTrueCondition()?)
+        } else {
             // The popup can be collapsed. Its XAML content bridge still exposes the live list.
-            let Ok(window) = FindWindowExW(Some(host), None, w!("Windows.UI.Composition.DesktopWindowContentBridge"), None) else { continue };
+            let overflow = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok();
+            let icons = client.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("NotifyItemIcon"))?;
+            ([overflow, bar], w!("Windows.UI.Composition.DesktopWindowContentBridge"), TreeScope_Descendants, icons)
+        };
+        let mut buttons = Vec::new();
+        for host in hosts.into_iter().flatten().filter(|h| wins::is_shell(wins::pid(*h))) {
+            let Ok(window) = FindWindowExW(Some(host), None, class, None) else { continue };
             if !wins::is_shell(wins::pid(window)) {
                 continue;
             }
             let Ok(root) = client.ElementFromHandle(window) else { continue };
-            let Ok(list) = root.FindAll(TreeScope_Descendants, &condition) else { continue };
+            let Ok(list) = root.FindAll(scope, &condition) else { continue };
             for n in 0..list.Length()? {
                 let Ok(element) = list.GetElement(n) else { continue };
-                if element.CurrentControlType()? != UIA_ButtonControlTypeId {
+                if !element.CurrentControlType().is_ok_and(|kind| tray_control(classic, kind)) {
                     continue;
                 }
-                let name = element.CurrentName()?.to_string();
-                buttons.push(Button { window, name, element });
+                let Ok(name) = element.CurrentName() else { continue };
+                buttons.push(Button { window, name: name.to_string(), element });
             }
         }
         Ok(buttons)
@@ -151,6 +168,16 @@ fn pictures(mut missing: Vec<&Button>) -> Vec<Icon> {
         }
     }
     icons
+}
+
+#[test]
+fn only_classic_toolbars_expose_tray_buttons_as_menu_items() {
+    assert!(tray_control(true, UIA_MenuItemControlTypeId));
+    assert!(!tray_control(false, UIA_MenuItemControlTypeId));
+    for classic in [true, false] {
+        assert!(tray_control(classic, UIA_ButtonControlTypeId));
+        assert!(!tray_control(classic, UIA_SeparatorControlTypeId));
+    }
 }
 
 #[test]

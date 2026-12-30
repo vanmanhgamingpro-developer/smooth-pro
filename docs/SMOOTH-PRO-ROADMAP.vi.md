@@ -96,9 +96,29 @@ Người dùng muốn gom app đã ghim, tự đặt tên và di chuyển cả t
 | 2 · Hạn mức AI | Đưa thời điểm đọc thành công và nút làm mới vào từng thẻ Claude, Codex, Antigravity. Hiện nguồn dữ liệu kể cả khi vừa cập nhật. | Khi qua mốc reset mà chưa có bản đọc mới, ghi rõ giá trị ước tính. Tránh cảnh báo trùng giữa panel và Taskbar. |
 | 3 · Media | Ghi nhớ nguồn ưu tiên như Spotify qua các lần khởi động, cho chọn lại khi trình duyệt cũng phát âm thanh | Khi nguồn ưu tiên tắt, chuyển về tự động và hiện tên nguồn. Khi nguồn trở lại, Play/Pause điều khiển đúng phiên. |
 | 4 · Giao diện | So hai preset với số app và chiều rộng thật của mỗi màn hình | Preview thể hiện ô bị thu gọn, hoàn tác được và giữ lựa chọn Startup, vùng làm việc, tên thiết bị. |
-| 5 · Windows 10 | Thử tương thích riêng trên máy ảo từ chế độ `--try` | Ghi kết quả khởi chạy, nền thay thế, Start, tray, đa màn hình, phục hồi Explorer và gỡ cài đặt. Quyết định phạm vi hỗ trợ sau khi có kết quả. |
+| 5 · Windows 10 | Thử MSI 1.2.1 x64 trên Windows 10 1909, 2004 và 22H2 | Kiểm tra đủ các tình huống bên dưới trước khi công bố hỗ trợ ổn định. |
 
-MSI hiện yêu cầu Windows 11 x64 build từ 22000. Nhánh thử Windows 10 cần đánh giá cả giao diện lẫn cơ chế thay Taskbar trước khi thay điều kiện cài đặt. [Issue #1](https://github.com/100dayvibecoding/smooth-pro/issues/1) · [Điều kiện cài](../installer/Smooth.wxs) · [Nền Live](../crates/platform/src/util.rs)
+### Kế hoạch kiểm thử Windows 10 từ bản 1.2.1
+
+Phạm vi thử nghiệm gồm Windows 10 x64 từ 1909 (build 18363) đến 22H2 (build 19045). Dùng chung MSI với Windows 11 x64. Ghi lại build bằng `winver`, mức DPI và trạng thái Transparency effects cho từng lần thử. [Issue #1](https://github.com/100dayvibecoding/smooth-pro/issues/1) · [Điều kiện cài](../installer/Smooth.wxs) · [Nền Live](../crates/shell/src/win.rs)
+
+**Kết quả trên Windows 11 build 26300.** Bản 1.2.1 đã qua 390 bài test ở mỗi cấu hình mặc định và MSI, cùng 3 bài test phần cứng chạy riêng. Windows Installer đã đánh giá đúng 17 trường hợp mô phỏng điều kiện cài đặt và bảo trì. Trình cập nhật 1.2.0 đã xác minh được chữ ký rời của MSI và đọc đúng ghi chú tiếng Anh, tiếng Việt trong bài thử cục bộ.
+
+**Windows 10 Pro 1909 x64, build 18363.657.** Thử trực tiếp trên VPS ngày 30/12/2026, một màn hình 1280 × 960, DPI 100%, bật Transparency effects. MSI 1.2.1 cài mới thành công với mã thoát 0. SHA-256 của bộ cài và tệp thực thi sau cài đều khớp bản build.
+
+- Chế độ `--try` mở được trình thiết lập, tìm và chạy Notepad từ Start. Bản thử đầu che các nút trên Taskbar Windows. Edge ghim hiện chữ E và nhãn “Profile D” dù Windows chỉ trả về AppID `MSEdge`.
+- Ở chế độ thay Taskbar, cả cửa sổ đã phóng to trước khi mở Smooth Pro và cửa sổ phóng to sau đó đều chừa chỗ đúng. Đã chuyển ứng dụng, xem thumbnail, mở khay icon ẩn, mở Action Center từ menu đồng hồ và dùng Hiện desktop để thu nhỏ rồi khôi phục cửa sổ. Chẩn đoán báo đúng build, trạng thái giữ chỗ, CPU, RAM và mạng. Thoát bằng `--quit` trả lại Taskbar Windows.
+- Bản sửa 1.2.1 dùng vùng làm việc của Windows khi chạy song song với Explorer, tra icon theo AppID và chỉ gắn nhãn cho profile có định danh cụ thể. Đã đối chiếu SHA-256 của MSI mới trên VPS. Sau khi cập nhật, Edge ghim trên Taskbar hiển thị đúng logo và tooltip “Microsoft Edge”. Đã kiểm tra cách tính vùng làm việc bằng test tự động. Còn bước kiểm tra trực tiếp hai thanh cùng lúc với `--try` trên bản sửa.
+
+**Kiểm thử trực tiếp.** Kiểm tra mức tối thiểu trên 1909 (18363), sau đó đối chiếu với 2004 (19041) và 22H2 (19045). Khi gặp lỗi, lưu bước tái hiện và bản tóm tắt từ **Cài đặt → Chẩn đoán**. Nếu Taskbar gốc chưa trở lại sau khi thoát, chạy `& "$env:LOCALAPPDATA\Programs\Smooth Pro\smooth.exe" --restore` trong PowerShell.
+
+| Bước | Cách thử trên máy riêng | Điều kiện đạt |
+|---|---|---|
+| 1. Cài và mở thử | Cài mới trên build 18363, 19041 và 19045. Trước khi mở từ Start, chạy `& "$env:LOCALAPPDATA\Programs\Smooth Pro\smooth.exe" --try` trong PowerShell. | Taskbar gốc và phím Windows vẫn hoạt động. MSI từ chối cài mới trên build 18362. |
+| 2. Giao diện | Thử Live, Wallpaper và Solid, bật tắt hiệu ứng trong suốt, đổi DPI 100–150% và kết nối thêm màn hình. | Nền đọc được, RAM và nút Ẩn hiển thị đủ. Mỗi màn hình chọn được nền phù hợp và giữ tùy chỉnh khi kết nối lại. |
+| 3. Thay Taskbar | Thoát chế độ thử, mở bình thường. Phóng to cửa sổ, bật F11, mở Start, tìm bằng Telex, chuyển app bằng Alt+Tab, thử menu chuột phải của đồng hồ và tray. | Giữ chỗ đúng khi phóng to, nhường chỗ khi fullscreen. Action Center mở được. Kiểm tra cả icon đang chạy trước khi mở Smooth Pro và icon mở sau. |
+| 4. Khởi động và phục hồi | Thử Start with Windows bật và tắt, đăng nhập lại, restart Explorer, sleep/wake, thoát và chạy `smooth.exe --restore`. | Khi bật, Smooth Pro mở đúng một lần lúc đăng nhập. Khi tắt, app không tự mở. Taskbar và vùng làm việc của Explorer phục hồi được. |
+| 5. Nâng cấp và gỡ | Nâng cấp từ 1.2.0 trên Windows 11. Trên Windows 10 thử cài lại 1.2.1 và kiểm tra cập nhật. Sau đó gỡ MSI. | Cài đặt cá nhân được giữ khi nâng cấp. Sau khi gỡ, shortcut Startup và Taskbar của Smooth Pro được dọn, Explorer hoạt động bình thường. |
 
 ## 6. Kiểm tra từng bản
 
@@ -157,4 +177,4 @@ Các mã SHA-256 bên dưới dành cho bản build cục bộ. GitHub Actions b
 
 - **Máy ảo hoặc tài khoản thử.** Cài mới, nâng cấp từ 1.0.7 và 1.0.8 khi đang chạy, gỡ MSI và kiểm tra khôi phục Taskbar Windows. Lặp 10 lần đăng nhập, thử restart Explorer, sleep/wake và kiểm tra giữ chỗ sau mỗi lượt. Phiên kiểm tra hiện tại thiếu môi trường Windows cô lập.
 - **Thiết bị thật.** Đối chiếu vuốt, nhấn giữ và gõ Telex trên màn hình cảm ứng, kết nối lại Bluetooth, nhiều màn hình lệch DPI, game fullscreen, F11, Alt+Tab và điều khiển Spotify khi trình duyệt cùng phát. Đo CPU, bộ nhớ và thời gian mở panel trong các tình huống ở phần 3, gồm máy dùng pin.
-- **Windows 10.** Chờ môi trường riêng để chạy thử `--try` và đánh giá các ca ở phần 5 trước khi quyết định phạm vi hỗ trợ.
+- **Windows 10.** Đã thử cài mới và sử dụng các chức năng chính trên build 18363.657. Còn các ca đăng nhập lại, fullscreen, nhiều màn hình, gỡ cài đặt và thử trực tiếp trên build 19041, 19045 theo phần 5. Trạng thái hiện tại là hỗ trợ thử nghiệm.

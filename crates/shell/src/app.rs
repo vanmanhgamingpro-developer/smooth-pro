@@ -887,7 +887,12 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
-            Ev::WorkArea => self.after(Tick::Look, 250),
+            Ev::WorkArea => {
+                self.after(Tick::Look, 250);
+                if self.beside_windows() {
+                    self.after(Tick::Display, 250);
+                }
+            }
             Ev::Resumed => {
                 self.stats_epoch = self.stats_epoch.wrapping_add(1);
                 self.stats_need = Demand::default();
@@ -1408,7 +1413,7 @@ impl App {
         for s in &self.screens {
             for scope in [Scope::Taskbar, Scope::Panels, Scope::Start, Scope::Home, Scope::Menu, Scope::Settings].into_iter().chain(self.st.surfaces().tiles.keys().copied().map(Scope::Tile)) {
                 let finish = self.st.finish(scope, s.m.id);
-                if self.st.material(&finish) == smooth_core::config::Glass::Wallpaper {
+                if self.st.material(&finish, s.m.id) == smooth_core::config::Glass::Wallpaper {
                     levels.insert(finish.blur.unwrap_or(9));
                 }
             }
@@ -1418,24 +1423,43 @@ impl App {
         jobs::wallpaper(&self.link, self.wall_request, main, v, levels);
     }
 
-    fn monitors(&self) -> Vec<util::Monitor> {
-        let all = util::monitors();
+    fn monitor_enabled(&self, index: usize) -> bool {
         match self.run.screens {
-            0 if self.st.cfg.bar.all_screens => all,
-            0 => all.into_iter().take(1).collect(),
-            bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
+            0 => index == 0 || self.st.cfg.bar.all_screens,
+            bits => index < u32::BITS as usize && bits & (1 << index) != 0,
         }
     }
-    fn build(&mut self) -> Result<()> {
+    fn overlay_bounds(&self, screen: &util::Monitor) -> util::Monitor {
+        if self.beside_windows() {
+            screen.within_work_area()
+        } else {
+            screen.clone()
+        }
+    }
+    fn create_overlays(&mut self) -> Result<Vec<Overlay>> {
         let mut screens = Vec::new();
-        self.st.displays = util::monitors().into_iter().map(crate::context::DisplayInfo::new).collect();
-        for m in self.monitors() {
-            let mut screen = Overlay::new(&self.gfx, &self.st, &m)?;
-            // Only publish a screen after both base styles are usable.
+        for i in 0..self.st.displays.len() {
+            if !self.monitor_enabled(i) {
+                continue;
+            }
+            let bounds = self.overlay_bounds(&self.st.displays[i].screen);
+            let (mut screen, live) = Overlay::new(&self.gfx, &self.st, &bounds)?;
+            self.st.displays[i].live_glass = live;
             screen.restyle(&self.st, self.motion, &self.walls)?;
             screens.push(screen);
         }
-        self.screens = screens;
+        // A display change can temporarily leave us without a target. Keep Explorer available.
+        if screens.is_empty() {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::ERROR_NOT_READY.to_hresult()));
+        }
+        Ok(screens)
+    }
+    fn build(&mut self) -> Result<()> {
+        // Use one display snapshot for the windows and their capabilities. A failed rebuild
+        // keeps the old overlays, so their monitor settings must also survive until the retry.
+        let displays = util::monitors().into_iter().map(crate::context::DisplayInfo::new).collect();
+        let previous = std::mem::replace(&mut self.st.displays, displays);
+        self.screens = self.create_overlays().inspect_err(|_| self.st.displays = previous)?;
         for s in &self.screens {
             crate::drop::accept(s.input);
         }
@@ -1450,19 +1474,23 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
-        let same = {
-            let now = self.monitors();
-            now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
-        };
-        if same && self.failed == 0 {
+        let now = util::monitors();
+        let same_displays = now.iter().eq(self.st.displays.iter().map(|d| &d.screen));
+        let enabled = now.iter().enumerate().filter_map(|(i, screen)| self.monitor_enabled(i).then_some(screen));
+        let same_bounds = same_displays && enabled.map(|m| self.overlay_bounds(m)).eq(self.screens.iter().map(|s| s.m.clone()));
+        if same_bounds && self.failed == 0 {
             if self.gfx.recover() {
                 self.restyle();
             }
             self.check_space();
             return;
         }
+        let settings = self.shown.panel.clone().filter(|p| same_displays && matches!(p.what, What::Settings(_)));
         self.cancel_design();
         self.start_over();
+        if let Some(p) = settings {
+            self.open(p.what, Some(p.monitor), None);
+        }
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
@@ -1528,8 +1556,12 @@ impl App {
         }
     }
 
+    fn beside_windows(&self) -> bool {
+        self.run.trial || !self.st.cfg.general.replace_taskbar
+    }
+
     fn replacing_taskbar(&self) -> bool {
-        !self.run.trial && self.failed < GIVE_BACK && self.st.cfg.general.replace_taskbar
+        !self.beside_windows() && self.failed < GIVE_BACK
     }
 
     fn check_explorer(&mut self) {
@@ -1867,7 +1899,9 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.edge(s.m.id) == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        let m = &s.m;
+        let inside = (m.x..m.x + m.w).contains(&x) && (m.y..m.y + m.h).contains(&y);
+        (inside && util::monitor_at(x, y) == m.id).then_some(if self.st.edge(m.id) == Edge::Bottom { m.y + m.h - y } else { y - m.y })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -2067,6 +2101,7 @@ impl App {
             What::Calendar | What::Home => {
                 self.st.now = util::local_now();
                 self.st.day = self.st.today();
+                self.st.home_page = 0;
             }
             What::Quick(q) => {
                 if matches!(q, Quick::Main | Quick::Tray) {
@@ -2765,7 +2800,8 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            let levels = |c: &Config| c.look.blur_levels(self.st.look.transparency, util::win11());
+            let live = self.screens.iter().all(|s| self.st.live_glass(s.m.id));
+            let levels = |c: &Config| c.look.blur_levels(self.st.look.transparency, live);
             if levels(&was) != levels(&now) {
                 self.wall_request = self.wall_request.wrapping_add(1);
                 self.later(Tick::Blur, 120);
@@ -2790,7 +2826,9 @@ impl App {
             self.shown.tip = None;
         }
         let scale_changed = screens_changed && self.st.displays.iter().any(|m| was.context.screens.get(&m.key).and_then(|d| d.size) != now.context.screens.get(&m.key).and_then(|d| d.size));
-        if scale_changed || was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        // Use the entire screen before registering an appbar with Explorer.
+        let taking_over = !was.general.replace_taskbar && now.general.replace_taskbar && !self.run.trial;
+        if taking_over || scale_changed || was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -2804,6 +2842,10 @@ impl App {
         };
         if was.general.replace_taskbar != now.general.replace_taskbar {
             self.take_over();
+            // Explorer may settle its work area after the preference changes.
+            if self.beside_windows() {
+                self.after(Tick::Display, 400);
+            }
             self.look_around();
         } else {
             if keys(&was) != keys(&now) {

@@ -32,6 +32,14 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+/// Check standalone launches before taking over Explorer. Recovery and MSI maintenance must still run.
+pub fn check_windows() -> Done {
+    if util::WindowsVersion::current() == util::WindowsVersion::Unsupported {
+        return Err(wrong(tr("Smooth Pro requires Windows 10 x64 version 1909 (build 18363) or later, or Windows 11 x64.")));
+    }
+    Ok(())
+}
+
 /// The MSI owns this shortcut's cleanup. It leaves the standalone edition's Run entry alone.
 const STARTUP_NAME: &str = "Smooth Pro.lnk";
 pub const STARTUP: &str = "--startup";
@@ -85,7 +93,7 @@ fn write_startup(link: &Path, program: &Path) -> Done {
     if let Some(directory) = link.parent() {
         std::fs::create_dir_all(directory).map_err(wrong)?;
     }
-    apps::write_link(link, &program.to_string_lossy(), STARTUP, tr("A shell for Windows 11"))?;
+    apps::write_link(link, &program.to_string_lossy(), STARTUP, tr("A desktop shell for Windows 10 and 11"))?;
     if startup_args(link, program).as_deref() != Some(STARTUP) {
         return Err(wrong(tr("Could not verify the startup shortcut")));
     }
@@ -174,6 +182,7 @@ pub(crate) fn wait_until_free(file: &Path) -> Done {
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
+    check_windows()?;
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("smooth.exe"));
@@ -183,7 +192,7 @@ pub fn install() -> Done {
         std::fs::copy(&from, &to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
-    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+    apps::write_link(&shortcut(), &path, "", tr("A desktop shell for Windows 10 and 11"))?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),

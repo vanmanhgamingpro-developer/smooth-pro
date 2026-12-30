@@ -1,12 +1,12 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="Thanh Smooth Pro nổi trên hình nền với hiệu ứng kính mờ và pill hiển thị nhạc, thông báo và âm lượng"></p>
 <h1 align="center">Smooth Pro (Bản Backup & Tùy Chỉnh)</h1>
-<p align="center">Shell thay thế Taskbar & Start Menu cho Windows 11: thanh kính nổi dạng đảo và pill trung tâm mở rộng theo nhu cầu.</p>
+<p align="center">Shell thay thế Taskbar & Start Menu cho Windows 11 và Windows 10 (thử nghiệm): thanh kính nổi dạng đảo và pill trung tâm mở rộng theo nhu cầu.</p>
 
 ![Giao diện tối: Cài đặt nhanh, bảng Home và Start Menu phía trên thanh bar](docs/images/dark.jpg)
 
 **Smooth Pro** thay thế thanh Taskbar, Start Menu, Alt+Tab và Cài đặt nhanh (Quick Settings) mặc định của Windows 11. Ứng dụng được viết hoàn toàn bằng Rust, vẽ trực tiếp bằng compositor gốc của Windows — không dùng trình duyệt nhúng, không chạy dịch vụ nền nặng nề.
 
-> **Trạng thái:** Đã đồng bộ lên **Smooth Pro 1.2.0** (tích hợp thông báo nhanh hơn, GPU widget, công cụ Windows với Win+X, mã hóa clipboard bằng Windows DPAPI, QR & OCR) và bảo toàn toàn bộ tính năng tùy chỉnh (Task Manager 7 tab đầy đủ, card mạng chi tiết, Win+Space, tài khoản & avatar Windows, logo 9Router). [Ghi chú cập nhật](CHANGELOG.md)
+> **Trạng thái:** Đã đồng bộ lên **Smooth Pro 1.2.2** (sửa lỗi chồng ngày trong lịch Home ở DPI cao, căn giữa thông báo trên Taskbar nhỏ, hỗ trợ thử nghiệm Windows 10 1909+, thông báo nhanh hơn, GPU widget, Win+X, mã hóa clipboard DPAPI, QR & OCR) và bảo toàn toàn bộ tính năng tùy chỉnh (Task Manager 7 tab đầy đủ, card mạng chi tiết, Win+Space, tài khoản & avatar Windows, logo 9Router). [Ghi chú cập nhật](CHANGELOG.md)
 
 ## Tải về & Cài đặt nhanh
 
@@ -25,6 +25,10 @@ Truy cập trang **[Releases](https://github.com/vanmanhgamingpro-developer/smoo
 - **Diagnostics, Preset Compare & Signed MSI Updates:** Xem chẩn đoán hệ thống, so sánh preset giao diện, và kiểm tra cập nhật MSI có chữ ký số.
 
 ### 2. Các lỗi đã khắc phục
+- **Từ Upstream `1.2.1` – `1.2.2`:**
+  - Hỗ trợ thử nghiệm **Windows 10 x64 từ phiên bản 1909 (build 18363)** cho cả MSI và ứng dụng (`smooth.exe --try` chạy thử bên cạnh Taskbar gốc; tự fallback sang Wallpaper nếu màn hình không dùng được Live glass).
+  - Sửa lỗi chồng ngày trong lịch **Home** khi tăng tỉ lệ hiển thị (high DPI) và căn giữa thông báo trên Taskbar nhỏ.
+  - Sửa icon Edge và chỉ hiện nhãn profile khi có định danh cụ thể.
 - **Task Manager tích hợp:**
   - Sửa lỗi mất icon Task Manager dưới thanh tác vụ khi đang mở; sửa lỗi tự tắt khi click ra ngoài/chuột phải taskbar (chỉ đóng khi bấm `X`).
   - Bổ sung nút **`-` (Thu nhỏ xuống taskbar)**, **`□` / `❐` (Phóng to vừa khít màn hình / Thu về)** kế bên nút `X`, kéo viền/góc để phóng to thu nhỏ, đổi con trỏ chuột thành mũi tên kích thước khi rê vào cạnh/góc, và kéo chuyển qua lại giữa nhiều màn hình tự căn vừa khít màn hình lớn/nhỏ.
@@ -181,13 +185,6 @@ Replacing a part of the system is only acceptable if it can never leave you with
 - No system file is touched, nothing is injected into other programs, no administrator rights are needed.
 - If all else fails: `smooth --restore`.
 
-## Getting it
-
-Run the `Smooth-Pro-<version>-x64.msi` installer on Windows 11 x64. It installs for the current user in
-`%LOCALAPPDATA%\Programs\Smooth Pro`. Open **Smooth Pro** from Start. The package is unsigned and Windows may show
-a warning on first use.
->>>>>>> upstream-v1.2.0
-
 ## Tự build từ mã nguồn
 
 Yêu cầu: Rust MSVC (`x86_64-pc-windows-msvc`).
@@ -275,23 +272,6 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 - Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
   battery, laptop brightness, joining a Wi-Fi network.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
-
-## The code
-
-| | |
-|---|---|
-| [`crates/motion`](crates/motion) | springs that can be interrupted at any moment |
-| [`crates/shapes`](crates/shapes) | colours, palettes from a wallpaper, rectangles |
-| [`crates/compose`](crates/compose) | glass, shadows, text and springs on the Windows compositor |
-| [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
-| [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
-| [`crates/shell`](crates/shell) | the program |
-
-[docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
-The film and the banner above are code too: see [`film`](film).
-
-## Licence
->>>>>>> upstream-v1.2.0
 
 ## Ghi công & Giấy phép
 

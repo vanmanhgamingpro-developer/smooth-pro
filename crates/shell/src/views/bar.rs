@@ -65,9 +65,14 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
-        Pill::Toast => st.cfg.bar.home_height().max(50.0),
+        Pill::Toast if st.home_popup() => st.cfg.bar.home_height().max(50.0),
         _ => st.cfg.bar.home_height(),
     }
+}
+
+fn alert_lines(r: Rect) -> (Rect, Rect) {
+    let line = ((r.h - 2.0) / 2.0).min(17.0);
+    (rect(r.x, r.cy() - line, r.w, line), rect(r.x, r.cy(), r.w, line))
 }
 
 fn compact(s: &str, max: usize) -> String {
@@ -903,7 +908,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     Drawn::Folder(icons)
                 } else {
                     match ui.st.icon(&t.id) {
-                        Some(b) => match (info.filter(|b| b.profile).and_then(|_| st.profile_avatar(&t.id)), badge) {
+                        Some(b) => match (st.profile_avatar(&t.id), badge) {
                             (Some(avatar), _) => Drawn::Avatar(b, avatar),
                             (None, Some(label)) => {
                                 let color = st.cfg.bar.grouping.colors.get(key).and_then(|v| Color::parse(v)).unwrap_or_else(|| {
@@ -1017,8 +1022,9 @@ pub fn music_color(st: &State) -> Color {
 /// Where the picture of a screenshot sits in the pill.
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
-    let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (st.cfg.bar.home_height() - SHOT_H) / 2.0, w, SHOT_H))
+    let h = SHOT_H.min(st.cfg.bar.home_height() - 4.0);
+    let w = (h * p.w as f32 / p.h.max(1) as f32).clamp(h, 64.0).round();
+    Some(rect(SHOT_GAP, (st.cfg.bar.home_height() - h) / 2.0, w, h))
 }
 
 fn pill(f: &mut Flow, st: &State) {
@@ -1141,10 +1147,11 @@ fn pill(f: &mut Flow, st: &State) {
             let body_text = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " · ") };
             let body = compact(&body_text, TOAST_MAX_CHARS);
             let w = f.sh.measure(&title, 12.5, 600, None).0.max(f.sh.measure(&body, 11.5, 400, None).0).clamp(112.0, 230.0).ceil() + 2.0;
-            let w = f.ui.as_ref().map_or(w, |ui| w.min((ui.p.area().w - f.x - 42.0).max(112.0)));
+            let w = f.ui.as_ref().map_or(w, |ui| w.min((ui.p.area().w - f.x - 42.0).max(0.0)));
             f.add(w, |ui, r| {
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 12.5, 600, c.text);
-                ui.text(&body, rect(r.x, 25.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (top, bottom) = alert_lines(r);
+                ui.text(&title, top, 12.5, 600, c.text);
+                ui.text(&body, bottom, 11.5, 400, c.dim);
             });
             f.gap(6.0);
             f.add(26.0, |ui, r| {
@@ -1170,8 +1177,9 @@ fn pill(f: &mut Flow, st: &State) {
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (top, bottom) = alert_lines(r);
+                ui.text(title, top, 13.0, 600, c.text);
+                ui.text(sub, bottom, 11.5, 400, c.dim);
             });
             f.gap(20.0);
         }
@@ -1283,6 +1291,16 @@ mod tests {
         assert_eq!(super::compact("short", 10), "short");
         assert_eq!(super::compact("0123456789ABC", 10), "012345678…");
         assert_eq!(super::compact("Tiếng Việt rất dài", 10), "Tiếng Việ…");
+    }
+    #[test]
+    fn alert_lines_fit_short_and_tall_rows() {
+        for height in [32.0, 35.0, 40.0, 46.0, 50.0, 64.0] {
+            let area = smooth_core::rect(48.0, 0.0, 80.0, height);
+            let (title, body) = super::alert_lines(area);
+            assert!(title.y >= area.y && body.bottom() <= area.bottom());
+            assert_eq!(title.bottom(), area.cy());
+            assert_eq!(body.y, area.cy());
+        }
     }
     #[test]
     fn bluetooth_devices_get_useful_icons_from_their_names() {

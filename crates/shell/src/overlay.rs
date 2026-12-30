@@ -186,12 +186,13 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
-        let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
-        Self::inside(gfx, st, m, show, input).inspect_err(|_| {
+    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<(Overlay, bool)> {
+        let (show, input, live) = win::pair(m.x, m.y, m.w, m.h)?;
+        let overlay = Self::inside(gfx, st, m, show, input).inspect_err(|_| {
             win::destroy(input);
             win::destroy(show);
-        })
+        })?;
+        Ok((overlay, live && gfx.compositor.CreateHostBackdropBrush().is_ok()))
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.size_on(m.id).factor();
@@ -310,7 +311,7 @@ impl Overlay {
         if new {
             let glass = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
             let f = st.finish(smooth_core::appearance::Scope::Taskbar, self.m.id);
-            let pal = f.palette(st.pal, st.accent, st.look.accent, st.material(&f) == smooth_core::config::Glass::Solid);
+            let pal = f.palette(st.pal, st.accent, st.look.accent, st.material(&f, self.m.id) == smooth_core::config::Glass::Solid);
             glass.style(self.style.bar(), &pal)?;
             glass.set_anchor(0.5, 0.5)?;
             let layer = self.gfx.layer()?;

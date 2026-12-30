@@ -231,13 +231,14 @@ impl Glass {
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = available && matches!(s.backdrop, Backdrop::Live);
-            if live {
+            // An optional blur effect may be unavailable even on a working host backdrop.
+            let blur = || -> Result<()> {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
-                f.SetBrush(&brush)?;
-            }
-            f.SetIsVisible(live)?;
+                f.SetBrush(&brush)
+            };
+            f.SetIsVisible(live && blur().is_ok())?;
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);

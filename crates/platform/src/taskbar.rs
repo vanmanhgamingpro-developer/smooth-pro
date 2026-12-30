@@ -338,12 +338,7 @@ impl Strip {
     /// Check the actual work area, independently of whether the request succeeded.
     pub fn reserved(&self, m: &crate::util::Monitor) -> Option<bool> {
         let wanted = self.wanted?;
-        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !unsafe { GetMonitorInfoW(HMONITOR(m.id as _), &mut info) }.as_bool() || info.rcMonitor != screen {
-            return None;
-        }
-        Some(wanted.reserved(info.rcWork))
+        Some(wanted.reserved(m.work_area()?))
     }
 
     /// Explorer can forget an appbar or reset rcWork after accepting ABM_SETPOS.

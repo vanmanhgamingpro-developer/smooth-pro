@@ -5,13 +5,9 @@ use crate::ui::*;
 use smooth_core::i18n::{long_date, tr};
 use std::rc::Rc;
 
-fn calendar_height(st: &State) -> f32 {
-    112.0 + home::weeks(st, st.calendar_month) as f32 * 40.0 + home::agenda_height(st)
-}
-
 fn total(st: &State) -> f32 {
     let notes = if st.notes.is_empty() { 58.0 } else { st.notes.len() as f32 * 62.0 + 34.0 };
-    calendar_height(st) + 50.0 + notes
+    home::calendar_height(st, st.calendar_month) + 50.0 + notes
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -33,7 +29,7 @@ pub fn draw(ui: &mut Ui) {
 pub fn body(ui: &mut Ui) {
     let st = ui.st;
     let mut a = ui.p.area();
-    home::calendar(ui, a.cut_top(calendar_height(st)), st.calendar_month);
+    home::calendar(ui, a.cut_top(home::calendar_height(st, st.calendar_month)), st.calendar_month);
     a.cut_top(10.0);
     let mut title = a.cut_top(40.0);
     let b = title.cut_right(32.0).center(30.0, 30.0);
@@ -44,6 +40,6 @@ pub fn body(ui: &mut Ui) {
     } else if st.notes.is_empty() {
         ui.center(tr("No notifications"), a, 13.0, 400, ui.c.dim);
     } else {
-        home::notifications(ui, a);
+        home::notifications(ui, a, 0..st.notes.len());
     }
 }

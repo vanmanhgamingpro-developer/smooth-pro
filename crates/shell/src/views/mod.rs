@@ -284,13 +284,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
-pub fn body(ui: &mut Ui, w: &What) {
+pub fn body(ui: &mut Ui, w: &What, scroll_panel: bool) {
     ui.c = ui.st.palette(w, ui.ctx.monitor);
     match w {
         What::Overflow => tray::body(ui),
         What::Keyboard => system_tray::layouts(ui),
         What::Calendar => calendar::body(ui),
-        What::Home => home::body(ui),
+        What::Home => home::body(ui, scroll_panel),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),

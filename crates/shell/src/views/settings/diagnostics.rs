@@ -31,9 +31,15 @@ fn reservation(value: Reservation) -> &'static str {
 }
 
 fn report(st: &State, now: i64) -> Vec<Line> {
+    use smooth_platform::util::WindowsVersion;
     let d = &st.diagnostics;
     let on_off = |on| if on { tr("On") } else { tr("Off") };
     let build = smooth_platform::util::windows_build().map_or_else(|| "—".into(), |n| n.to_string());
+    let windows = match WindowsVersion::current() {
+        WindowsVersion::Win10 => format!("Windows 10 ({build})"),
+        WindowsVersion::Win11 => format!("Windows 11 ({build})"),
+        _ => format!("Windows {build}"),
+    };
     let startup = if d.startup_blocked {
         tr("Disabled in Windows · START01")
     } else if cfg!(feature = "msi") && st.cfg.general.start_with_windows && !st.autostart {
@@ -42,7 +48,7 @@ fn report(st: &State, now: i64) -> Vec<Line> {
         on_off(st.autostart)
     };
     let mut lines = vec![
-        Line::new(smooth_core::APP, format!("{} · Windows {build}", Version::own())),
+        Line::new(smooth_core::APP, format!("{} · {windows}", Version::own())),
         Line::new(tr("Start with Windows"), startup),
         Line::new(tr("Game mode"), if d.game { tr("Background work paused") } else { on_off(st.cfg.games.step_aside) }),
     ];

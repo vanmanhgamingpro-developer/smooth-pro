@@ -252,6 +252,7 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    HomePage(usize),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -602,6 +603,7 @@ pub struct State {
 
     // The interface itself.
     pub tab: Tab,
+    pub home_page: usize,
     pub day: Date,
     pub month: bool,
     pub calendar_month: bool,
@@ -732,6 +734,7 @@ impl State {
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
+            home_page: 0,
             day: Date::of(now),
             month: false,
             calendar_month: true,
@@ -813,8 +816,6 @@ impl State {
             }
             if let Some(custom) = self.cfg.bar.icons.get(&button.key) {
                 custom
-            } else if button.profile {
-                button.browser.map_or(&button.icon, |browser| browser.name())
             } else {
                 &button.icon
             }
@@ -830,7 +831,10 @@ impl State {
     }
     /// The local avatar belonging to a browser profile, if it has been loaded.
     pub fn profile_avatar(&self, id: &str) -> Option<Rc<Bitmap>> {
-        let button = self.groups.buttons.get(id).filter(|b| b.profile)?;
+        if self.cfg.context.presentation || !self.cfg.bar.buttons.badges {
+            return None;
+        }
+        let button = self.groups.buttons.get(id).filter(|b| b.profile && !b.badge.is_empty() && b.badge != "?")?;
         let key = format!("profile-avatar:{}", button.key);
         match self.icons.borrow().get(&key) {
             Some(image) => image.clone(),
@@ -1192,6 +1196,32 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_requests_the_edge_app_id_and_respects_profile_visibility() {
+        let mut st = State::new(Config::default(), os::util::system_look());
+        st.cfg.bar.grouping.edge = smooth_core::config::GroupMode::Profile;
+        st.cfg.bar.pins = Some(vec!["MSEdge".into(), "MSEdge.UserData.Profile3".into()]);
+        st.groups = st.project(&st.cfg.bar.grouping).0;
+        let edge = st.groups.pins[0].clone();
+        let profile = st.groups.pins[1].clone();
+        let _ = st.icon(&edge);
+        assert_eq!(*st.wanted.borrow(), HashSet::from(["MSEdge".to_string()]));
+        assert!(!st.app_name(&edge).contains(" · "));
+        st.cfg.bar.icons.insert(profile.clone(), "chosen.ico".into());
+        let _ = st.icon(&profile);
+        assert!(st.wanted.borrow_mut().remove("chosen.ico"));
+        st.cfg.context.presentation = true;
+        let _ = st.icon(&profile);
+        let _ = st.profile_avatar(&profile);
+        st.cfg.context.presentation = false;
+        st.cfg.bar.buttons.badges = false;
+        let _ = st.profile_avatar(&profile);
+        assert_eq!(*st.wanted.borrow(), HashSet::from(["MSEdge".to_string()]));
+        st.cfg.bar.buttons.badges = true;
+        let _ = st.profile_avatar(&profile);
+        assert!(st.wanted.borrow().contains(&format!("profile-avatar:{profile}")));
+    }
 
     #[test]
     fn update_download_can_be_deferred_and_skipping_only_hides_one_version() {

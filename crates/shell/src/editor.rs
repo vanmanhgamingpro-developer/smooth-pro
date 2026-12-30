@@ -502,7 +502,7 @@ impl App {
                 };
                 if page == Page::Look {
                     let f = self.st.finish(self.st.editor.scope, monitor);
-                    let material = self.st.material(&f);
+                    let material = self.st.material(&f, monitor);
                     if label == "Wallpaper blur" && material != smooth_core::config::Glass::Wallpaper || label == "Background opacity" && material == smooth_core::config::Glass::Solid {
                         focus = "Material";
                     }

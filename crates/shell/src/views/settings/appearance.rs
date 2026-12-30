@@ -73,7 +73,7 @@ fn glass(l: &mut List) {
     let f = st.finish(scope, l.ui.ctx.monitor);
     let layer = look.surfaces.layer(scope);
     let material = f.material.unwrap_or(look.glass);
-    let actual = st.material(&f);
+    let actual = st.material(&f, l.ui.ctx.monitor);
     let pal = f.palette(st.pal, st.accent, st.look.accent, actual == Glass::Solid);
     let opacity = f.opacity.unwrap_or((st.pal.tint.0.a * 100.0).round() as u8);
     let sample = l.a.cut_top(78.0).inset(0.0, 6.0);
@@ -105,10 +105,10 @@ fn glass(l: &mut List) {
     );
     if !st.look.transparency && material != Glass::Solid {
         let on = f.wallpaper_fallback == Some(true);
-        let hint = if on { tr("Wallpaper is active. Live resumes with Windows transparency.") } else { tr("Using solid colour. Transparency is off in Windows.") };
+        let hint = if on { tr("Using wallpaper. Transparency is off in Windows.") } else { tr("Using solid colour. Transparency is off in Windows.") };
         l.switch(tr("Use wallpaper when transparency is off"), hint, on, Act::Set(Rc::new(move |c| c.look.surfaces.edit(scope).wallpaper_fallback = Some(!on))));
-    } else if actual != material {
-        l.note(tr("Using wallpaper. Live needs Windows 11."));
+    } else if material == Glass::Live && actual == Glass::Wallpaper && !st.live_glass(l.ui.ctx.monitor) {
+        l.note(tr("Live glass is unavailable on this display. Using wallpaper."));
     }
     if actual != Glass::Solid {
         l.adjust(tr("Background opacity"), tr("Slide left to see more behind the bar"), opacity.into(), Control::Opacity, "%");

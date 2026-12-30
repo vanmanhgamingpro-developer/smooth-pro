@@ -63,7 +63,10 @@ fn main() {
     }
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" | "--try" | install::STARTUP => run(first == "--try", first == install::STARTUP),
+        "" | "--try" | install::STARTUP => {
+            end(install::check_windows());
+            run(first == "--try", first == install::STARTUP);
+        }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");

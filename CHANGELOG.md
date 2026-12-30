@@ -1,5 +1,53 @@
 # Changes
 
+## 1.2.2 — Home calendar and Taskbar notifications
+
+### English
+
+**[Download Smooth Pro 1.2.2 for Windows 10 and 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.2/Smooth-Pro-1.2.2-x64.msi)**
+
+Smooth Pro 1.2.2 fixes overlapping dates and restores the event field in Home on smaller displays and at high display scaling.
+
+- **Home calendar.** Open a month to see each week on its own row. When space is tight, scroll below the fixed header to reach every date and the full event field. This works in both floating and expanded Home panels.
+- **Long lists.** When Home scrolls as a whole, use the arrows beside the tabs to page through the clipboard, tasks and notifications. The calendar stays within easy reach.
+- **Keyboard and typing.** Tab and Shift+Tab move in both directions from the event field. Home keeps the active input in view when the music player appears or disappears.
+- **Taskbar alerts.** Notifications and screenshot previews centre their text at the selected row height. A narrow notification leaves room for its dismiss button.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.2.2 cho Windows 10 và 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.2/Smooth-Pro-1.2.2-x64.msi)**
+
+Smooth Pro 1.2.2 sửa lỗi các ngày chồng lên nhau và mất ô thêm sự kiện trong Home khi màn hình nhỏ hoặc Windows đặt tỉ lệ hiển thị cao.
+
+- **Lịch Home.** Khi mở cả tháng, mỗi tuần có một hàng riêng. Nếu thiếu chỗ, bạn có thể cuộn bên dưới tiêu đề để chọn ngày và nhập sự kiện. Cách này áp dụng cho cả Home nổi và Home mở rộng từ Taskbar.
+- **Danh sách dài.** Khi toàn bộ nội dung Home cuộn cùng nhau, dùng mũi tên cạnh các tab để chuyển trang trong Khay tạm, Việc cần làm và Thông báo. Bạn vẫn có thể đến lịch sau vài thao tác cuộn.
+- **Bàn phím và nhập liệu.** Dùng Tab và Shift+Tab để đi tới hoặc quay lại từ ô nhập sự kiện. Home giữ ô đang nhập trong tầm nhìn khi trình phát nhạc xuất hiện hoặc ẩn đi.
+- **Thông báo Taskbar.** Chữ trong thông báo và bản xem trước ảnh chụp màn hình được căn giữa theo chiều cao Taskbar. Thông báo hẹp vẫn chừa chỗ cho nút đóng.
+
+## 1.2.1 — Windows 10 compatibility preview
+
+### English
+
+**[Download Smooth Pro 1.2.1 for Windows 10 and 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.1/Smooth-Pro-1.2.1-x64.msi)**
+
+Smooth Pro 1.2.1 adds a Windows 10 compatibility preview. It includes Live glass and icon improvements adapted from [Smooth 0.7.1 by fursonek](https://github.com/fursonek/smooth/tree/v0.7.1).
+
+- **Windows 10.** The same x64 MSI works on Windows 11 and Windows 10 version 1909 (build 18363) or later. We tested the preview on Windows 10 Pro 1909 (18363.657). Run `smooth.exe --try` to try Smooth Pro alongside the Windows taskbar. Both bars now have their own space.
+- **Live glass.** Each display checks whether Live works when its Taskbar opens. If it is unavailable, the bar uses Wallpaper and keeps your choice for the next attempt. Windows transparency settings still apply.
+- **Fonts and icons.** Smooth Pro falls back to Segoe UI and Segoe MDL2 Assets, centres classic icons and replaces missing RAM and Hide symbols. Pinned Edge uses its Windows icon. Generic browser shortcuts omit the “Profile D” label.
+- **System tray and notifications.** Smooth Pro reads the classic Explorer toolbar order on Windows 10. Right-click the clock and choose Windows notification center to open Action Center. Diagnostics shows the Windows version and build.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.2.1 cho Windows 10 và 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.1/Smooth-Pro-1.2.1-x64.msi)**
+
+Smooth Pro 1.2.1 hỗ trợ thử nghiệm Windows 10 và tích hợp các cải tiến về hiệu ứng Live và icon từ [Smooth 0.7.1 của fursonek](https://github.com/fursonek/smooth/tree/v0.7.1).
+
+- **Windows 10.** Windows 11 và Windows 10 từ phiên bản 1909 (build 18363) dùng chung bộ cài MSI x64. Bản này đã được thử trực tiếp trên Windows 10 Pro 1909 (18363.657). Khi chạy `smooth.exe --try`, Smooth Pro chừa chỗ cho Taskbar gốc để bạn dùng cả hai thanh cùng lúc.
+- **Hiệu ứng Live.** Khi mở Taskbar, Smooth Pro kiểm tra Live trên từng màn hình. Nếu Live chưa khả dụng, app dùng nền Wallpaper và giữ tùy chọn của bạn cho lần thử sau. App vẫn áp dụng cài đặt trong suốt của Windows.
+- **Font và icon.** Khi máy thiếu font mới, app dùng Segoe UI và Segoe MDL2 Assets, căn giữa icon và thay các ký hiệu RAM, Ẩn bị thiếu. Edge ghim trên Taskbar dùng icon của Windows. App chỉ hiện nhãn “Profile D” khi Windows xác định rõ profile mặc định.
+- **System tray và thông báo.** Trên Windows 10, app đọc thứ tự icon từ thanh công cụ của Explorer. Bấm chuột phải vào đồng hồ và chọn Trung tâm thông báo Windows để mở Action Center. Mục Chẩn đoán hiển thị phiên bản và build Windows.
+
 ## 1.2.0 — Notifications, GPU and clipboard tools
 
 ### English

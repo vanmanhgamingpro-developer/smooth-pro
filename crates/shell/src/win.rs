@@ -1,13 +1,13 @@
 //! Windows and their messages. A window procedure only writes down what happened; the program
 //! reads it later, so nothing is ever called back in the middle of something else.
 use smooth_core::Rect;
-use smooth_platform::util::{hwnd, id};
+use smooth_platform::util::{hwnd, id, WindowsVersion};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -448,24 +448,66 @@ pub fn host() -> Result<isize> {
     }
 }
 
+/// Windows 10 has a host brush but lacks DWMWA_USE_HOSTBACKDROPBRUSH. As in Smooth 0.7.1,
+/// opt in before attaching a composition target. The accent policy is an optional shell extension.
+fn win10_backdrop(window: HWND) -> bool {
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        colour: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct AttributeData {
+        attribute: u32,
+        data: *mut AccentPolicy,
+        size: usize,
+    }
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_HOSTBACKDROP: u32 = 5;
+    type SetAttribute = unsafe extern "system" fn(HWND, *mut AttributeData) -> BOOL;
+
+    let mut policy = AccentPolicy { state: ACCENT_ENABLE_HOSTBACKDROP, flags: 0, colour: 0, animation: 0 };
+    let mut data = AttributeData { attribute: WCA_ACCENT_POLICY, data: &mut policy, size: size_of::<AccentPolicy>() };
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else { return false };
+        let Some(address) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else { return false };
+        let set = std::mem::transmute::<unsafe extern "system" fn() -> isize, SetAttribute>(address);
+        set(window, &mut data).as_bool()
+    }
+}
+
+fn prepare_backdrop(show: HWND, version: WindowsVersion) -> bool {
+    use windows::Win32::Graphics::Dwm::*;
+    // Setting the layered alpha after a successful accent policy removes the backdrop on Windows 10.
+    if version == WindowsVersion::Win10 && win10_backdrop(show) {
+        return true;
+    }
+    unsafe {
+        let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
+        let on = BOOL(1);
+        version == WindowsVersion::Win11 && DwmSetWindowAttribute(show, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, size_of::<BOOL>() as u32).is_ok()
+    }
+}
+
 /// A pair of windows covering one screen: one that shows things and lets every click through,
 /// and one that is invisible and takes the clicks, but only where something is shown.
-pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
+pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize, bool)> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let show = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
-        let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
+        let live = prepare_backdrop(show, WindowsVersion::current());
         let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
         SetWindowRgn(input, Some(CreateRectRgn(0, 0, 0, 0)), false);
         for h in [show, input] {
             let on = BOOL(1);
             use windows::Win32::Graphics::Dwm::*;
-            let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
             // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
             let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         }
-        Ok((id(show), id(input)))
+        Ok((id(show), id(input), live))
     }
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.

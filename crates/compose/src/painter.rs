@@ -16,6 +16,24 @@ use windows_numerics::{Matrix3x2, Vector2};
 const ICONS: &str = "Segoe Fluent Icons";
 const ICONS_FALLBACK: &str = "Segoe MDL2 Assets";
 
+fn text_families(name: &str, installed: impl Fn(&str) -> bool) -> (&str, &str) {
+    if !name.is_empty() && installed(name) {
+        return (name, name);
+    }
+    let text = if installed("Segoe UI Variable Text") { "Segoe UI Variable Text" } else { "Segoe UI" };
+    let display = if installed("Segoe UI Variable Display") { "Segoe UI Variable Display" } else { text };
+    (text, display)
+}
+
+/// Private-use glyphs cannot use DirectWrite's normal font fallback.
+fn mdl2_glyph(glyph: char) -> char {
+    match glyph {
+        '\u{eea0}' => '\u{e7f1}', // Memory
+        '\u{ed1a}' => '\u{e7b3}', // Hide
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Align {
     #[default]
@@ -39,6 +57,8 @@ type Key = (u32, u16, Align, bool, bool);
 /// Fonts; the same for every device.
 pub struct Shared {
     dwrite: IDWriteFactory,
+    mdl2: bool,
+    icon_offsets: RefCell<HashMap<(char, u32), (f32, f32)>>,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
     family: RefCell<(HSTRING, HSTRING)>,
     round: ID2D1StrokeStyle,
@@ -57,20 +77,25 @@ impl Shared {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-            Ok(Self {
+            let mut shared = Self {
                 dwrite,
+                mdl2: false,
+                icon_offsets: Default::default(),
                 tabular,
                 widths: Default::default(),
                 formats: Default::default(),
-                family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
+                family: Default::default(),
                 round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
-            })
+            };
+            shared.mdl2 = !shared.has_family(ICONS);
+            shared.set_family("");
+            Ok(shared)
         }
     }
     /// Empty name: the system's own typeface.
     pub fn set_family(&self, name: &str) {
-        let sys = name.is_empty() || !self.has_family(name);
-        *self.family.borrow_mut() = if sys { ("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into()) } else { (name.into(), name.into()) };
+        let (text, display) = text_families(name, |font| self.has_family(font));
+        *self.family.borrow_mut() = (text.into(), display.into());
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
     }
@@ -89,7 +114,7 @@ impl Shared {
         unsafe {
             let fam = self.family.borrow();
             let name = if icon {
-                HSTRING::from(if self.has_family(ICONS) { ICONS } else { ICONS_FALLBACK })
+                HSTRING::from(if self.mdl2 { ICONS_FALLBACK } else { ICONS })
             } else if size >= 18.0 {
                 fam.1.clone()
             } else {
@@ -360,10 +385,21 @@ impl<'a> Painter<'a> {
         }
         let Some(b) = self.brush(col) else { return };
         unsafe {
-            let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
+            let shared = &self.gfx.shared;
+            let Ok(f) = shared.format(size, 400, Align::Center, false, true) else { return };
+            let glyph = if shared.mdl2 { mdl2_glyph(glyph) } else { glyph };
             let mut buf = [0u16; 2];
-            let grow = a.inset(-size, -size);
-            self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let text = glyph.encode_utf16(&mut buf);
+            let mut grow = a.inset(-size, -size);
+            if shared.mdl2 {
+                // MDL2 ink is off-centre. Only measure each glyph once per font size.
+                let mut offsets = shared.icon_offsets.borrow_mut();
+                let (dx, dy) = *offsets.entry((glyph, (size * 100.0) as u32)).or_insert_with(|| {
+                    shared.dwrite.CreateTextLayout(text, &f, grow.w, grow.h).and_then(|l| l.GetOverhangMetrics()).map(|o| ((o.left - o.right) * 0.5, (o.top - o.bottom) * 0.5)).unwrap_or_default()
+                });
+                grow = grow.offset(dx, dy);
+            }
+            self.dc.DrawText(text, &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
     fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
@@ -454,5 +490,26 @@ impl Drop for Painter<'_> {
         while !self.clips.is_empty() {
             self.unclip();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_faces_follow_the_installed_fonts_and_preserve_custom_choices() {
+        let classic = |name: &str| matches!(name, "Segoe UI" | "Tahoma");
+        assert_eq!(text_families("", classic), ("Segoe UI", "Segoe UI"));
+        assert_eq!(text_families("Missing", classic), ("Segoe UI", "Segoe UI"));
+        assert_eq!(text_families("Tahoma", classic), ("Tahoma", "Tahoma"));
+        assert_eq!(text_families("", |_| true), ("Segoe UI Variable Text", "Segoe UI Variable Display"));
+    }
+
+    #[test]
+    fn classic_icon_substitutions_leave_other_symbols_alone() {
+        assert_eq!(mdl2_glyph('\u{eea0}'), '\u{e7f1}');
+        assert_eq!(mdl2_glyph('\u{ed1a}'), '\u{e7b3}');
+        assert_eq!(mdl2_glyph('\u{e950}'), '\u{e950}');
     }
 }

@@ -5,7 +5,6 @@ use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer};
 use smooth_core::appearance::{Finish, Scope};
 use smooth_core::color::Palette;
 use smooth_core::config::Glass;
-use smooth_platform::util::win11;
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows::core::*;
@@ -43,13 +42,17 @@ impl State {
         f
     }
 
-    pub fn material(&self, f: &Finish) -> Glass {
-        f.effective(self.scheduled_preset().map_or(self.cfg.look.glass, |p| p.glass), self.look.transparency, win11())
+    pub fn live_glass(&self, monitor: isize) -> bool {
+        self.displays.iter().find(|d| d.screen.id == monitor).is_some_and(|d| d.live_glass)
+    }
+
+    pub fn material(&self, f: &Finish, monitor: isize) -> Glass {
+        f.effective(self.scheduled_preset().map_or(self.cfg.look.glass, |p| p.glass), self.look.transparency, self.live_glass(monitor))
     }
 
     pub fn palette(&self, w: &What, monitor: isize) -> Palette {
         let f = self.finish(w.scope(), monitor);
-        f.palette(self.pal, self.accent, self.look.accent, self.material(&f) == Glass::Solid)
+        f.palette(self.pal, self.accent, self.look.accent, self.material(&f, monitor) == Glass::Solid)
     }
 }
 
@@ -73,7 +76,7 @@ impl Styles {
         let mut used = Vec::new();
         for scope in [Scope::Taskbar, Scope::Panels, Scope::Start, Scope::Home, Scope::Settings, Scope::Menu].into_iter().chain(st.surfaces().tiles.keys().copied().map(Scope::Tile)) {
             let f = st.finish(scope, id);
-            let material = st.material(&f);
+            let material = st.material(&f, id);
             let dark = f.palette(st.pal, st.accent, st.look.accent, material == Glass::Solid).dark;
             let key = (f.reach.unwrap_or(34), f.radius.unwrap_or(22).min(if matches!(scope, Scope::Taskbar | Scope::Tile(_)) { 24 } else { 48 }));
             used.push(key);
@@ -119,4 +122,30 @@ impl Styles {
         self.table = table;
         Ok(())
     }
+}
+
+#[test]
+fn live_glass_falls_back_per_display_without_changing_preferences() {
+    use crate::context::DisplayInfo;
+    use smooth_platform::util::Monitor;
+
+    let mut st = State::new(Default::default(), smooth_platform::util::system_look());
+    st.look.transparency = true;
+    st.cfg.look.glass = Glass::Live;
+    for id in [1, 2] {
+        let screen = Monitor { id, name: String::new(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, primary: id == 1 };
+        st.displays.push(DisplayInfo { screen, key: id.to_string(), name: String::new(), live_glass: id == 1 });
+    }
+    let mut finish = Finish::default();
+    assert_eq!(st.material(&finish, 1), Glass::Live);
+    assert_eq!(st.material(&finish, 2), Glass::Wallpaper);
+    st.displays[1].live_glass = true;
+    assert_eq!(st.material(&finish, 2), Glass::Live);
+    st.look.transparency = false;
+    assert_eq!(st.material(&finish, 1), Glass::Solid);
+    finish.wallpaper_fallback = Some(true);
+    assert_eq!(st.material(&finish, 1), Glass::Wallpaper);
+    finish.material = Some(Glass::Solid);
+    assert_eq!(st.material(&finish, 2), Glass::Solid);
+    assert_eq!(st.cfg.look.glass, Glass::Live);
 }

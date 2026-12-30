@@ -52,11 +52,22 @@ fn browser_exe(path: &str) -> Option<Browser> {
     }
 }
 
+/// A bare browser AppID is not evidence that Windows selected a particular profile.
+/// Both the task button and window preview receive lower-case shell identities.
+pub fn profile_badge(key: &str) -> Option<&str> {
+    let (_, suffix) = key.split_once(".userdata.")?;
+    match suffix {
+        "default" => Some("D"),
+        "guestprofile" | "guest" | "incognito" => Some("?"),
+        _ => suffix.strip_prefix("profile").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+    }
+}
+
 // Only browser IDs, never a web app hosted by the same executable.
 // The profile suffix is a shell identity, not a directory to pass to Chrome.
 fn profile(id: &str, exe: &str) -> Option<Profile> {
     let lower = id.to_ascii_lowercase();
-    let (root, suffix) = lower.split_once(".userdata.").unwrap_or((&lower, ""));
+    let root = lower.split_once(".userdata.").map_or(lower.as_str(), |(root, _)| root);
     let browser = match root {
         "chrome" | "chrome.beta" | "chrome.dev" | "chrome.sxs" | "chromebeta" | "chromedev" | "chromesxs" => Browser::Chrome,
         "msedge" | "msedge.beta" | "msedge.dev" | "msedge.sxs" => Browser::Edge,
@@ -66,12 +77,7 @@ fn profile(id: &str, exe: &str) -> Option<Profile> {
     if !exe.is_empty() && browser_exe(exe) != Some(browser) {
         return None;
     }
-    let badge = match suffix {
-        "" | "default" => "D".to_string(),
-        "guestprofile" | "guest" | "incognito" => "?".into(),
-        s if s.starts_with("profile") && s.len() > 7 && s[7..].bytes().all(|b| b.is_ascii_digit()) => s[7..].to_string(),
-        _ => return None,
-    };
+    let badge = if root == lower { String::new() } else { profile_badge(&lower)?.to_owned() };
     Some(Profile { browser, family: root.to_owned(), id: lower, badge })
 }
 
@@ -166,7 +172,9 @@ impl Catalog<'_> {
             if button.badge == "?" {
                 button.launch = None;
             }
-            button.icon = button.launch.as_deref().or(generic).unwrap_or(id).into();
+            // Ask the shell for the installed browser's base icon (e.g. MSEdge).
+            // The profile shortcut is still the launch target and may carry its own avatar.
+            button.icon = generic.or_else(|| (!exe.is_empty()).then_some(exe)).or(button.launch.as_deref()).unwrap_or(id).into();
         }
         (button, mode)
     }
@@ -318,6 +326,28 @@ mod tests {
     fn window(handle: isize, aumid: &str) -> Window<'_> {
         Window { handle, aumid, exe: EXE }
     }
+
+    #[test]
+    fn edge_pin_and_profiles_use_the_installed_browser_icon_and_keep_their_targets() {
+        let exe = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        let apps = [("Microsoft.MicrosoftEdge_8wekyb3d8bbwe!MicrosoftEdge", ""), ("MSEdge", exe)];
+        let rules = Grouping { edge: GroupMode::Profile, ..Default::default() };
+        let shortcuts = [Shortcut { id: "MSEdge.UserData.Profile3".into(), file: SHORTCUT.into(), program: exe.into() }];
+        let catalog = Catalog { apps: &apps, shortcuts: &shortcuts, rules: &rules };
+        let pins = ["MSEdge".into(), SHORTCUT.into()];
+        let windows = [Window { handle: 1, aumid: "MSEdge", exe }, Window { handle: 2, aumid: "MSEdge.UserData.Profile3", exe }, Window { handle: 3, aumid: "MSEdge.UserData.Default", exe }];
+        let groups = catalog.project(&pins, &windows, &Groups::default());
+        assert_eq!(groups.buttons.len(), 3);
+        for (handle, badge) in [(1, ""), (2, "3"), (3, "D")] {
+            let button = &groups.buttons[&groups.owners[&handle]];
+            assert_eq!(button.icon, "MSEdge");
+            assert_eq!(button.badge, badge);
+            assert_eq!(profile_badge(&groups.profiles[&handle]).unwrap_or_default(), badge);
+        }
+        assert_eq!(groups.buttons[&groups.pins[0]].launch.as_deref(), Some("MSEdge"));
+        assert_eq!(groups.buttons[&groups.pins[1]].launch.as_deref(), Some(SHORTCUT));
+    }
+
     #[test]
     fn two_unpinned_profiles_do_not_follow_the_browser_exe() {
         let apps = [("Chrome", EXE)];

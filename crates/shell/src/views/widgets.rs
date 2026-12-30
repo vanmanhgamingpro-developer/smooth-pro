@@ -1566,8 +1566,7 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
     let profile = ui.st.groups.profiles.get(&w.hwnd);
     let name = profile.and_then(|key| ui.st.cfg.bar.grouping.aliases.get(key)).cloned().or_else(|| {
-        let id = profile?.strip_prefix("profile:")?;
-        let badge = id.split_once(".userdata.profile").map_or("D", |(_, n)| n);
+        let badge = smooth_core::groups::profile_badge(profile?)?;
         Some(format!("{} {}", tr("Profile"), badge))
     });
     let label = name.map_or_else(|| w.title.clone(), |s| format!("{s} · {}", w.title));
