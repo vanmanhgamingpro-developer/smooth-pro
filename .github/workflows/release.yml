@@ -54,8 +54,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           package="out/Smooth-Pro-${TAG#v}-x64.msi"
+          files=("$package")
           if [ -f "$package.sig" ]; then
-            gh release create "$TAG" "$package" "$package.sig" --verify-tag --title "Smooth Pro ${TAG#v}" --notes-file notes.md
+            files+=("$package.sig")
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Smooth Pro ${TAG#v}" --notes-file notes.md
+            gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" "$package" --verify-tag --title "Smooth Pro ${TAG#v}" --notes-file notes.md
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "Smooth Pro ${TAG#v}" --notes-file notes.md
           fi
