@@ -86,6 +86,7 @@ impl App {
                 self.open_menu(What::Menu(Menu::Folder(id["folder:".len()..].into())), at.monitor, at.x, at.y);
             }
             Act::App(id) if id == "smooth:tasks" => {
+                self.st.tasks_minimizing = false;
                 self.open(What::Tasks, Some(at.monitor), None);
             }
             Act::App(id) => self.app(&id, at.monitor),
@@ -221,6 +222,7 @@ impl App {
             }
             Act::TasksMinimize => {
                 if self.panel() == Some(&What::Tasks) {
+                    self.st.tasks_minimizing = true;
                     self.shown.panel = None;
                     self.shown.tip = None;
                     self.set_field(None);
@@ -229,6 +231,8 @@ impl App {
                 }
             }
             Act::TasksMaximize => {
+                self.st.tasks_minimizing = false;
+                self.st.tasks_dragging = false;
                 self.st.tasks_maximized = !self.st.tasks_maximized;
                 self.dirty |= topic::VIEW;
             }

@@ -470,8 +470,8 @@ impl Overlay {
                             r.x = 8.0;
                             r.y = top;
                         } else {
-                            r.x = (r.x + st.tasks_offset.0).clamp(12.0, (cx.ctx.w - r.w - 12.0).max(12.0));
-                            r.y = (r.y + st.tasks_offset.1).clamp(12.0, (cx.ctx.h - r.h - 12.0).max(12.0));
+                            r.x = (r.x + st.tasks_offset.0).clamp(-r.w + 140.0, cx.ctx.w - 140.0);
+                            r.y = (r.y + st.tasks_offset.1).clamp(8.0, (cx.ctx.h - 64.0).max(8.0));
                         }
                     }
                     r
@@ -490,7 +490,15 @@ impl Overlay {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
-                    s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| s.what == p.what).or(motion.panel()) })?;
+                    let immediate = jump || st.tasks_dragging && matches!(p.what, What::Tasks);
+                    let anim = if immediate {
+                        None
+                    } else if matches!(p.what, What::Tasks) && s.rect != r {
+                        motion.panel()
+                    } else {
+                        motion.follow().filter(|_| s.what == p.what).or(motion.panel())
+                    };
+                    s.update(&cx, &p.what, r, dirty, anim)?;
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
@@ -502,6 +510,7 @@ impl Overlay {
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
                     let time = match &p.what {
+                        What::Tasks if st.tasks_dragging => Duration::ZERO,
                         What::Switcher => motion.popover().mul_f32(0.6),
                         What::Tip(_) | What::Menu(_) => motion.popover(),
                         _ if !motion.reduced && st.cfg.look.panel_ms > 0 => Duration::from_millis(st.cfg.look.panel_ms.into()),
@@ -512,7 +521,15 @@ impl Overlay {
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                    if st.tasks_dragging && matches!(s.what, What::Tasks) {
+                        s.glass.pop_out(Duration::ZERO)?;
+                    } else if st.tasks_minimizing && matches!(s.what, What::Tasks) {
+                        let dy = if bottom { 180.0 } else { -180.0 } * self.scale;
+                        s.glass.lift(dy, motion.sink())?;
+                        s.glass.pop_out(motion.popover())?;
+                    } else {
+                        s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                    }
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}

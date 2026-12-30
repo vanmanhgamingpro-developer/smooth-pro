@@ -34,12 +34,17 @@ jobs:
         shell: pwsh
         run: .\build-msi.ps1
       - name: Sign the MSI update
+        if: ${{ env.HAS_SIGNING_KEY == 'true' }}
         shell: pwsh
         env:
+          HAS_SIGNING_KEY: ${{ secrets.SMOOTH_UPDATE_SIGNING_KEY != '' }}
           SMOOTH_UPDATE_SIGNING_KEY: ${{ secrets.SMOOTH_UPDATE_SIGNING_KEY }}
         run: .\installer\sign-update.ps1 -Version $env:TAG.Substring(1)
       - name: Verify with the updater in this build
+        if: ${{ env.HAS_SIGNING_KEY == 'true' }}
         shell: pwsh
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.SMOOTH_UPDATE_SIGNING_KEY != '' }}
         run: |
           $package = "out\Smooth-Pro-$($env:TAG.Substring(1))-x64.msi"
           & .\target\release\smooth.exe --verify-update $package | Out-Host
@@ -49,4 +54,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           package="out/Smooth-Pro-${TAG#v}-x64.msi"
-          gh release create "$TAG" "$package" "$package.sig" --verify-tag --title "Smooth Pro ${TAG#v}" --notes-file notes.md
+          if [ -f "$package.sig" ]; then
+            gh release create "$TAG" "$package" "$package.sig" --verify-tag --title "Smooth Pro ${TAG#v}" --notes-file notes.md
+          else
+            gh release create "$TAG" "$package" --verify-tag --title "Smooth Pro ${TAG#v}" --notes-file notes.md
+          fi

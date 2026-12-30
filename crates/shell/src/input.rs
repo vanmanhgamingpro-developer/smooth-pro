@@ -270,6 +270,8 @@ impl App {
                 let target_mon = util::monitor_at(px, py);
                 if target_mon != self.screens[n].m.id {
                     if let Some(tn) = self.screens.iter().position(|s| s.m.id == target_mon) {
+                        let grab_dx = self.screens[n].surface(Slot::Sheet).map_or(200.0, |s| x - s.rect.x);
+                        let grab_dy = self.screens[n].surface(Slot::Sheet).map_or(24.0, |s| y - s.rect.y);
                         let new_win = self.screens[tn].input;
                         let (nx, ny) = self.screens[tn].point(px - self.screens[tn].m.x, py - self.screens[tn].m.y);
                         if let Some(p) = self.shown.panel.as_mut() {
@@ -278,10 +280,8 @@ impl App {
                         self.st.monitor = target_mon;
                         let ctx = self.screens[tn].ctx;
                         let (tw, th) = crate::views::widgets::tasks_size(&self.st, ctx);
-                        let new_orig = (
-                            (nx - ctx.w * 0.5).clamp(-(ctx.w - tw) * 0.5 + 12.0, (ctx.w - tw) * 0.5 - 12.0),
-                            (ny - 24.0 - (ctx.h - th) * 0.5).clamp(-(ctx.h - th) * 0.5 + 12.0, (ctx.h - th) * 0.5 - 12.0),
-                        );
+                        let mid = crate::layout::middle(ctx, (tw, th));
+                        let new_orig = ((nx - grab_dx - mid.x).clamp(-tw + 140.0 - mid.x, ctx.w - 140.0 - mid.x), (ny - grab_dy - mid.y).clamp(8.0 - mid.y, (ctx.h - 64.0).max(8.0) - mid.y));
                         self.st.tasks_offset = new_orig;
                         self.grab = Grab::Sheet { win: new_win, start_x: nx, start_y: ny, orig: new_orig };
                         win::capture(Some(new_win));
@@ -615,6 +615,7 @@ impl App {
                 let bottom = y >= s.rect.bottom() - EDGE;
                 if left || right || top || bottom {
                     win::capture(Some(h));
+                    self.st.tasks_dragging = true;
                     self.grab = Grab::SheetResize { win: h, left, right, top, bottom, start_x: x, start_y: y, orig_rect: s.rect, orig_ctx: (self.screens[n].ctx.w, self.screens[n].ctx.h) };
                     return;
                 }
@@ -625,6 +626,7 @@ impl App {
                 if let Some(s) = self.screens[n].surface(Slot::Sheet) {
                     if y <= s.rect.y + 48.0 {
                         win::capture(Some(h));
+                        self.st.tasks_dragging = true;
                         self.grab = Grab::Sheet { win: h, start_x: x, start_y: y, orig: self.st.tasks_offset };
                         return;
                     }
@@ -867,7 +869,10 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Text(..) | Grab::Sheet { .. } | Grab::SheetResize { .. } => {}
+            Grab::Text(..) => {}
+            Grab::Sheet { .. } | Grab::SheetResize { .. } => {
+                self.st.tasks_dragging = false;
+            }
         }
     }
 
