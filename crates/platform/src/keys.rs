@@ -253,6 +253,13 @@ pub fn notifications() {
     }
 }
 
+/// Dismiss a system flyout (such as the native Start menu when UIPI blocked the Win hook).
+pub fn escape() {
+    unsafe {
+        SendInput(&[press(VK_ESCAPE, false), press(VK_ESCAPE, true)], size_of::<INPUT>() as i32);
+    }
+}
+
 /// Ask the Windows shell to show or restore the desktop, exactly like Win + D.
 /// Sending the shortcut keeps this working while another shell window owns focus.
 pub fn toggle_desktop() {

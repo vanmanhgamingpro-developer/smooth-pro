@@ -1027,6 +1027,7 @@ impl App {
                 self.tray_foreground(false);
                 if self.st.cfg.general.win_key && !self.game && self.panel() != Some(&What::Start) {
                     if let Some(mon) = wins::foreground_start_menu() {
+                        keys::escape();
                         if let Some(m) = self.screen(mon).or_else(|| self.screens.first()).map(|s| s.m.id) {
                             self.open(What::Start, Some(m), None);
                             self.aside();
@@ -1035,6 +1036,15 @@ impl App {
                 }
                 if self.game {
                     self.after(Tick::Look, 0);
+                }
+            }
+            Msg::Windows(wins::Change::StartMenu(mon)) => {
+                if self.st.cfg.general.win_key && !self.game && self.panel() != Some(&What::Start) {
+                    keys::escape();
+                    if let Some(m) = self.screen(mon).or_else(|| self.screens.first()).map(|s| s.m.id) {
+                        self.open(What::Start, Some(m), None);
+                        self.aside();
+                    }
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),

@@ -453,9 +453,20 @@ pub fn capture(h: Option<isize>) {
 /// Take the keyboard.
 pub fn focus(h: isize) {
     unsafe {
+        let w = hwnd(h);
         smooth_platform::util::earn_foreground();
-        let _ = SetForegroundWindow(hwnd(h));
-        let _ = SetFocus(Some(hwnd(h)));
+        if !SetForegroundWindow(w).as_bool() {
+            let fg = GetForegroundWindow();
+            let cur = GetCurrentThreadId();
+            let other = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+            let attached = other != 0 && other != cur && windows::Win32::System::Threading::AttachThreadInput(cur, other, true).as_bool();
+            let _ = BringWindowToTop(w);
+            let _ = SetForegroundWindow(w);
+            if attached {
+                let _ = windows::Win32::System::Threading::AttachThreadInput(cur, other, false);
+            }
+        }
+        let _ = SetFocus(Some(w));
     }
 }
 /// Unlike GetKeyState this also sees releases that went to another window.

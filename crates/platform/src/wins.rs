@@ -180,22 +180,22 @@ pub fn foreground() -> isize {
 /// If the Windows 11 Start Menu (`StartMenuExperienceHost.exe`) is currently in the foreground,
 /// returns the monitor handle it is on.
 pub fn foreground_start_menu() -> Option<isize> {
-    unsafe {
-        let w = GetForegroundWindow();
-        if w.is_invalid() {
-            return None;
-        }
-        let p = pid(w);
-        if p == 0 {
-            return None;
-        }
-        let exe = crate::util::process_path(p)?;
-        let name = std::path::Path::new(&exe).file_name()?.to_string_lossy();
-        if !name.eq_ignore_ascii_case("StartMenuExperienceHost.exe") {
-            return None;
-        }
-        Some(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize)
+    unsafe { is_start_menu(GetForegroundWindow()) }
+}
+unsafe fn is_start_menu(w: HWND) -> Option<isize> {
+    if w.is_invalid() || !IsWindowVisible(w).as_bool() || cloaked(w) {
+        return None;
     }
+    let p = pid(w);
+    if p == 0 {
+        return None;
+    }
+    let exe = crate::util::process_path(p)?;
+    let name = std::path::Path::new(&exe).file_name()?.to_string_lossy();
+    if !name.eq_ignore_ascii_case("StartMenuExperienceHost.exe") {
+        return None;
+    }
+    Some(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize)
 }
 /// The window itself, or the main one if it is a dialog of it.
 pub fn root_owner(h: isize) -> isize {
@@ -515,6 +515,8 @@ pub enum Change {
     List,
     /// Another process took the foreground.
     Foreground,
+    /// The native Windows Start menu opened (for example because UIPI blocked the Win hook).
+    StartMenu(isize),
     /// The window in front moved or changed size; only with `FOLLOW`.
     Moved,
     /// A taskbar window of Explorer was shown.
@@ -538,6 +540,22 @@ pub fn watch(post: Post<Change>) {
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
         if obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
             return;
+        }
+        if matches!(ev, EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_UNCLOAKED | EVENT_OBJECT_SHOW) {
+            if let Some(mon) = is_start_menu(h) {
+                thread_local!(static START_MENU_AT: Cell<Option<Instant>> = const { Cell::new(None) });
+                let now = Instant::now();
+                let recent = START_MENU_AT.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(250));
+                if !recent {
+                    START_MENU_AT.set(Some(now));
+                    POST.with_borrow(|p| {
+                        if let Some(p) = p {
+                            p(Change::StartMenu(mon));
+                        }
+                    });
+                    return;
+                }
+            }
         }
         let what = match ev {
             EVENT_SYSTEM_FOREGROUND => {
