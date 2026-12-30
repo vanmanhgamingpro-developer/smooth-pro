@@ -177,6 +177,26 @@ pub fn toggle_desktop() -> windows::core::Result<()> {
 pub fn foreground() -> isize {
     unsafe { id(GetForegroundWindow()) }
 }
+/// If the Windows 11 Start Menu (`StartMenuExperienceHost.exe`) is currently in the foreground,
+/// returns the monitor handle it is on.
+pub fn foreground_start_menu() -> Option<isize> {
+    unsafe {
+        let w = GetForegroundWindow();
+        if w.is_invalid() {
+            return None;
+        }
+        let p = pid(w);
+        if p == 0 {
+            return None;
+        }
+        let exe = crate::util::process_path(p)?;
+        let name = std::path::Path::new(&exe).file_name()?.to_string_lossy();
+        if !name.eq_ignore_ascii_case("StartMenuExperienceHost.exe") {
+            return None;
+        }
+        Some(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize)
+    }
+}
 /// The window itself, or the main one if it is a dialog of it.
 pub fn root_owner(h: isize) -> isize {
     unsafe { id(GetAncestor(hwnd(h), GA_ROOTOWNER)) }

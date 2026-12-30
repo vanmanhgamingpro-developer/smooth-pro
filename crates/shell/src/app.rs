@@ -1025,6 +1025,14 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                if self.st.cfg.general.win_key && !self.game && self.panel() != Some(&What::Start) {
+                    if let Some(mon) = wins::foreground_start_menu() {
+                        if let Some(m) = self.screen(mon).or_else(|| self.screens.first()).map(|s| s.m.id) {
+                            self.open(What::Start, Some(m), None);
+                            self.aside();
+                        }
+                    }
+                }
                 if self.game {
                     self.after(Tick::Look, 0);
                 }

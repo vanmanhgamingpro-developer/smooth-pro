@@ -829,7 +829,7 @@ pub struct Alerts {
     pub muted: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
@@ -958,11 +958,6 @@ impl Default for SearchCfg {
 impl Default for Alerts {
     fn default() -> Self {
         Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
-    }
-}
-impl Default for Games {
-    fn default() -> Self {
-        Self { step_aside: false, exes: vec![] }
     }
 }
 impl Default for Feeds {
