@@ -280,11 +280,8 @@ impl App {
                         }
                         self.st.monitor = target_mon;
                         let ctx = self.screens[tn].ctx;
-                        let sz = if is_settings {
-                            (crate::views::settings::W.min(ctx.w - 24.0), crate::views::settings::H.min(ctx.h - 90.0))
-                        } else {
-                            crate::views::widgets::tasks_size(&self.st, ctx)
-                        };
+                        let sz =
+                            if is_settings { (crate::views::settings::W.min(ctx.w - 24.0), crate::views::settings::H.min(ctx.h - 90.0)) } else { crate::views::widgets::tasks_size(&self.st, ctx) };
                         let mid = crate::layout::middle(ctx, sz);
                         let new_orig = ((nx - grab_dx - mid.x).clamp(-sz.0 + 140.0 - mid.x, ctx.w - 140.0 - mid.x), (ny - grab_dy - mid.y).clamp(8.0 - mid.y, (ctx.h - 64.0).max(8.0) - mid.y));
                         if is_settings {
